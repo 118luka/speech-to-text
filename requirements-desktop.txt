@@ -1,0 +1,8 @@
+openai-whisper
+sounddevice
+numpy
+winrt-Windows.ApplicationModel.DataTransfer
+pycaw
+uiautomation
+customtkinter
+PySide6

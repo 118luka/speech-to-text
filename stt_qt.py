@@ -1,0 +1,622 @@
+"""Qt/QML-Oberfläche für Speech to Text – die Audio-Logik bleibt lokal in Python."""
+
+from __future__ import annotations
+
+import ctypes
+from difflib import SequenceMatcher
+import json
+import re
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+from ctypes import wintypes
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot, QUrl
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtWidgets import QApplication, QWidget
+import whisper
+import uiautomation as auto
+
+from stt import APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, read_config
+from update_manager import UpdateManager
+
+
+ROOT = Path(__file__).parent.resolve()
+GROQ_CHUNK_SECONDS = 180
+# Deutlich unter dem 25-MB-Upload-Limit, damit Multipart-Overhead nicht stört.
+GROQ_CHUNK_MAX_BYTES = 20 * 1024 * 1024
+
+
+class StatusOrb(QWidget):
+    """Das kleine, runde Audio-Symbol unten rechts."""
+    def __init__(self, backend: "Backend"):
+        super().__init__()
+        self.backend = backend
+        self.mode = "ready"
+        self.setFixedSize(58, 58)
+        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.move(screen.right() - 78, screen.bottom() - 84)
+        backend.modeChanged.connect(self.set_mode)
+
+    def set_mode(self, mode: str):
+        self.mode = mode
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.backend.show_main()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        colors = {"recording": "#ef495a", "working": "#456cf4", "error": "#c8475b", "suggestion": "#8b62df"}
+        color = QColor(colors.get(self.mode, "#20b978"))
+        painter.setBrush(color)
+        painter.setPen(QPen(QColor("#8bf0c1") if self.mode == "ready" else color.lighter(140), 2))
+        painter.drawEllipse(4, 4, 50, 50)
+        painter.setPen(QPen(QColor("white"), 3, Qt.SolidLine, Qt.RoundCap))
+        if self.mode == "recording":
+            for index, height in enumerate((10, 19, 13, 23)):
+                x = 19 + index * 7
+                painter.drawLine(x, 29 - height // 2, x, 29 + height // 2)
+        elif self.mode == "working":
+            painter.drawArc(18, 18, 22, 22, 35 * 16, 260 * 16)
+        else:
+            painter.setBrush(QColor("white")); painter.setPen(Qt.NoPen)
+            painter.drawRoundedRect(24, 15, 10, 17, 5, 5)
+            painter.setPen(QPen(QColor("white"), 2, Qt.SolidLine, Qt.RoundCap))
+            painter.drawArc(19, 22, 20, 17, 0, -180 * 16)
+            painter.drawLine(29, 39, 29, 43); painter.drawLine(23, 43, 35, 43)
+
+
+class Backend(QObject):
+    stateChanged = Signal(str)
+    transcriptChanged = Signal(str)
+    recordingChanged = Signal(bool)
+    modeChanged = Signal(str)
+    historyChanged = Signal()
+    rulesChanged = Signal()
+    requestToggle = Signal()
+    requestCancel = Signal()
+    requestShow = Signal()
+    requestSuggestion = Signal(str, str)
+    correctionSuggestionChanged = Signal()
+    retryStateChanged = Signal()
+    updateStatusChanged = Signal()
+
+    def __init__(self, app: QApplication):
+        super().__init__()
+        self.app = app
+        self.settings = read_config()
+        self.recorder = Recorder()
+        self.ducker = AudioDucker()
+        self.model = None
+        self.model_name = None
+        self.recording = False
+        self.correction_token = 0
+        self.suggestion = None
+        self._retrying_history_index = -1
+        self.updater = UpdateManager(ROOT)
+        self._update_status = {"state": "checking", "message": "Update-Status wird geprüft …"}
+        self._window_positioned = False
+        self.window = None
+        self.orb = None
+        self.requestToggle.connect(self.toggle)
+        self.requestCancel.connect(self.cancel)
+        self.requestShow.connect(self.show_main)
+        self.requestSuggestion.connect(self._set_suggestion)
+        self._instance_socket = None
+        self._active = self._claim_instance()
+        if self._active:
+            threading.Thread(target=self._listen_for_second_start, daemon=True).start()
+            threading.Thread(target=self._hotkey_loop, daemon=True).start()
+            threading.Thread(target=self._escape_watch_loop, daemon=True).start()
+            threading.Thread(target=self._check_updates, daemon=True).start()
+
+    def _claim_instance(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("127.0.0.1", SINGLE_INSTANCE_PORT))
+            sock.listen(2); sock.settimeout(.5)
+            self._instance_socket = sock
+            return True
+        except OSError:
+            sock.close()
+            try:
+                with socket.create_connection(("127.0.0.1", SINGLE_INSTANCE_PORT), timeout=.7) as client:
+                    client.sendall(b"show")
+            except OSError:
+                pass
+            return False
+
+    def _listen_for_second_start(self):
+        while self._active:
+            try:
+                client, _address = self._instance_socket.accept()
+                with client: client.recv(32)
+                self.requestShow.emit()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    def _hotkey_loop(self):
+        user32 = ctypes.windll.user32
+        if not user32.RegisterHotKey(None, 1, 0x0002, 0x20):
+            return
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            if msg.message == 0x0312:
+                self.requestToggle.emit()
+        user32.UnregisterHotKey(None, 1)
+
+    def _escape_watch_loop(self):
+        """Esc wird systemweit erkannt, ohne es anderen Programmen wegzunehmen."""
+        user32 = ctypes.windll.user32
+        vk_escape = 0x1B
+        was_down = False
+        while self._active:
+            is_down = bool(user32.GetAsyncKeyState(vk_escape) & 0x8000)
+            if is_down and not was_down and self.recording:
+                self.requestCancel.emit()
+            was_down = is_down
+            time.sleep(0.03)
+
+    def _check_updates(self):
+        self._update_status = self.updater.check()
+        self.updateStatusChanged.emit()
+
+    @Slot()
+    def check_for_updates(self):
+        self._update_status = {"state": "checking", "message": "Es wird nach Updates gesucht …"}
+        self.updateStatusChanged.emit()
+        threading.Thread(target=self._check_updates, daemon=True).start()
+
+    @Slot(result="QVariantMap")
+    def update_status(self):
+        return self._update_status
+
+    @Slot()
+    def install_update(self):
+        if self.updater.start_update(os.getpid()):
+            self._update_status = {"state": "installing", "message": "Update wird installiert …"}
+            self.updateStatusChanged.emit()
+            self.quit()
+        else:
+            self._update_status = {"state": "error", "message": "Das Update konnte nicht gestartet werden."}
+            self.updateStatusChanged.emit()
+
+    @Slot()
+    def toggle(self):
+        if self.recording:
+            self.recording = False
+            self.ducker.restore()
+            self.recordingChanged.emit(False)
+            self.modeChanged.emit("working")
+            self.stateChanged.emit("Text wird verarbeitet …")
+            threading.Thread(target=self._transcribe, daemon=True).start()
+            return
+        try:
+            DesktopApp.clear_clipboard()
+            self.recorder.start()
+            self.ducker.apply(self.settings.get("audio_duck", "Aus"))
+            self.recording = True
+            self.recordingChanged.emit(True)
+            self.modeChanged.emit("recording")
+            self.stateChanged.emit("Aufnahme läuft")
+        except Exception as error:
+            self.stateChanged.emit(f"Mikrofonfehler: {error}")
+            self.modeChanged.emit("error")
+
+    @Slot()
+    def cancel(self):
+        """Esc beendet eine Aufnahme ohne Einfügen, behält das Audio aber für später."""
+        if not self.recording:
+            return
+        try:
+            self.recording = False
+            self.ducker.restore()
+            audio_file = self.recorder.stop_to_file()
+            audio_name = DesktopApp.archive_audio(audio_file)
+            self.settings.setdefault("history", []).insert(0, {
+                "at": time.time(), "text": "", "audio": audio_name,
+                "duration": self.recorder.duration, "status": "abgebrochen",
+            })
+            self._save()
+            self.recordingChanged.emit(False); self.historyChanged.emit()
+            self.stateChanged.emit("Aufnahme abgebrochen · Audio ist im Verlauf gespeichert")
+            self.modeChanged.emit("ready")
+        except Exception as error:
+            self.stateChanged.emit(f"Abbruchfehler: {error}"); self.modeChanged.emit("error")
+
+    def _transcribe(self):
+        audio_file = None
+        try:
+            audio_file = self.recorder.stop_to_file()
+            raw = self._transcribe_audio(audio_file, self.settings.get("transcription_source", "Groq (schnell & genau)"))
+            output = self._clean(raw)
+            if not output:
+                raise RuntimeError("Kein Text erkannt")
+            DesktopApp.copy_and_paste(output)
+            audio_name = DesktopApp.archive_audio(audio_file)
+            self.settings.setdefault("history", []).insert(0, {"at": time.time(), "text": output, "audio": audio_name, "duration": self.recorder.duration, "status": "fertig"})
+            self._save()
+            self.transcriptChanged.emit(output)
+            self.historyChanged.emit()
+            self.stateChanged.emit("Fertig · Text eingefügt")
+            self.modeChanged.emit("ready")
+            self.start_correction_watch(output)
+        except Exception as error:
+            if audio_file and audio_file.exists():
+                audio_name = DesktopApp.archive_audio(audio_file)
+                self.settings.setdefault("history", []).insert(0, {"at": time.time(), "text": "", "audio": audio_name, "duration": self.recorder.duration, "status": "fehlgeschlagen", "error": str(error)})
+                self._save(); self.historyChanged.emit()
+            self.stateChanged.emit(f"Fehler: {error}")
+            self.modeChanged.emit("error")
+
+    def _transcribe_audio(self, audio_file: Path, source: str):
+        if source == "Lokal (Whisper)":
+            choice = self.settings.get("model", "small")
+            if self.model_name != choice:
+                self.stateChanged.emit(f"Aktiviere {choice} im Arbeitsspeicher …")
+                self.model = whisper.load_model(choice, download_root=str(CACHE))
+                self.model_name = choice
+            return self.model.transcribe(str(audio_file), language="de", fp16=False, temperature=0, verbose=None)["text"]
+        return self._groq(audio_file)
+
+    @Slot(int, str)
+    def retry(self, history_index, source):
+        if self._retrying_history_index >= 0:
+            self.stateChanged.emit("Eine erneute Transkription läuft bereits")
+            return
+        entries = self.settings.get("history", [])
+        if history_index < 0 or history_index >= len(entries):
+            return
+        item = entries[history_index]
+        audio_name = item.get("audio")
+        audio_path = RECORDINGS / audio_name if audio_name else None
+        if not audio_path or not audio_path.exists():
+            self.stateChanged.emit("Die Audioaufnahme ist nicht mehr verfügbar")
+            return
+        self._retrying_history_index = history_index
+        self.retryStateChanged.emit()
+        self.modeChanged.emit("working"); self.stateChanged.emit("Aufnahme wird erneut transkribiert …")
+        threading.Thread(target=self._retry_audio, args=(history_index, audio_path, source), daemon=True).start()
+
+    def _retry_audio(self, history_index, audio_path, source):
+        try:
+            output = self._clean(self._transcribe_audio(audio_path, source))
+            if not output:
+                raise RuntimeError("Kein Text erkannt")
+            item = self.settings["history"][history_index]
+            item["text"] = output; item["status"] = "fertig"; item.pop("error", None)
+            self._save(); self.historyChanged.emit(); self.transcriptChanged.emit(output)
+            self.stateChanged.emit("Erneute Transkription fertig"); self.modeChanged.emit("ready")
+        except Exception as error:
+            item = self.settings["history"][history_index]
+            item["status"] = "fehlgeschlagen"; item["error"] = str(error)
+            self._save(); self.historyChanged.emit()
+            self.stateChanged.emit(f"Erneuter Versuch fehlgeschlagen: {error}"); self.modeChanged.emit("error")
+        finally:
+            self._retrying_history_index = -1
+            self.retryStateChanged.emit()
+
+    def _groq(self, audio_file: Path):
+        key = self.settings.get("groq_api_key", "").strip()
+        if not key:
+            raise RuntimeError("Groq API-Schlüssel fehlt")
+        terms = [written for _spoken, written in self.settings.get("replacements", {}).items()]
+        prompt = "Deutsch. Wichtige Schreibweisen: " + ", ".join(terms[:40]) if terms else "Deutsch."
+
+        # Lange Recorder-Dateien sind WAV-Dateien. Sie werden vor dem Upload
+        # gesplittet, weil Groq im Free-Tier pro Datei maximal 25 MB annimmt.
+        if audio_file.suffix.lower() == ".wav" and self._wav_needs_chunking(audio_file):
+            with tempfile.TemporaryDirectory(prefix="speech-to-text-") as folder:
+                chunks = self._split_wav(audio_file, Path(folder))
+                texts = []
+                for index, chunk in enumerate(chunks, start=1):
+                    self.stateChanged.emit(f"Transkribiere Teil {index} von {len(chunks)} …")
+                    # Die letzten Wörter helfen dem Modell am Übergang zweier Teile.
+                    continuation = " ".join(texts[-1].split()[-35:]) if texts else ""
+                    chunk_prompt = f"{prompt} Fortsetzung: {continuation}" if continuation else prompt
+                    texts.append(self._groq_upload(chunk, key, chunk_prompt))
+                return self._merge_chunk_texts(texts)
+        return self._groq_upload(audio_file, key, prompt)
+
+    @staticmethod
+    def _wav_needs_chunking(audio_file: Path):
+        if audio_file.stat().st_size > GROQ_CHUNK_MAX_BYTES:
+            return True
+        try:
+            with wave.open(str(audio_file), "rb") as source:
+                return source.getnframes() / source.getframerate() > GROQ_CHUNK_SECONDS
+        except wave.Error:
+            return False
+
+    @staticmethod
+    def _split_wav(audio_file: Path, output_dir: Path):
+        """Erstellt kurze WAV-Teile mit 1,25 Sekunden Überlappung."""
+        chunks = []
+        with wave.open(str(audio_file), "rb") as source:
+            params = source.getparams()
+            bytes_per_frame = params.sampwidth * params.nchannels
+            by_duration = int(params.framerate * GROQ_CHUNK_SECONDS)
+            by_size = max(params.framerate, GROQ_CHUNK_MAX_BYTES // bytes_per_frame)
+            chunk_frames = min(by_duration, by_size)
+            overlap_frames = min(int(params.framerate * 1.25), chunk_frames // 10)
+            start_frame = 0
+            part = 1
+            while start_frame < params.nframes:
+                source.setpos(start_frame)
+                frame_count = min(chunk_frames, params.nframes - start_frame)
+                destination = output_dir / f"part-{part:03d}.wav"
+                with wave.open(str(destination), "wb") as target:
+                    target.setparams(params)
+                    target.writeframes(source.readframes(frame_count))
+                chunks.append(destination)
+                if start_frame + frame_count >= params.nframes:
+                    break
+                start_frame += frame_count - overlap_frames
+                part += 1
+        return chunks
+
+    @staticmethod
+    def _merge_chunk_texts(texts):
+        """Fügt Teile zusammen und entfernt exakt doppelte Überlappungswörter."""
+        merged = []
+        for text in texts:
+            words = text.split()
+            if merged:
+                max_overlap = min(20, len(merged), len(words))
+                overlap = 0
+                for size in range(max_overlap, 0, -1):
+                    old = [word.lower().strip(".,;:!?\"'“”") for word in merged[-size:]]
+                    new = [word.lower().strip(".,;:!?\"'“”") for word in words[:size]]
+                    if old == new:
+                        overlap = size
+                        break
+                words = words[overlap:]
+            merged.extend(words)
+        return " ".join(merged)
+
+    @staticmethod
+    def _groq_upload(audio_file: Path, key: str, prompt: str):
+        config = f'header = "Authorization: Bearer {key}"\nheader = "Accept: application/json"\n'
+        command = [shutil.which("curl.exe") or "curl.exe", "--config", "-", "--silent", "--show-error", "--fail-with-body", "--max-time", "60", "--form", "model=whisper-large-v3-turbo", "--form", "language=de", "--form", "temperature=0", "--form", f"prompt={prompt}", "--form", f"file=@{audio_file};type=audio/wav", "https://api.groq.com/openai/v1/audio/transcriptions"]
+        result = subprocess.run(command, input=config, text=True, encoding="utf-8", errors="replace", capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode:
+            raise RuntimeError("Groq ist gerade nicht erreichbar")
+        return json.loads(result.stdout).get("text", "")
+
+    def _clean(self, text):
+        for pattern in FILLERS:
+            text = re.sub(pattern, "", text, flags=re.IGNORECASE)
+        for spoken, written in sorted(self.settings.get("replacements", {}).items(), key=lambda item: len(item[0]), reverse=True):
+            text = re.sub(r"\b" + re.escape(spoken) + r"\b", written, text, flags=re.IGNORECASE)
+        return re.sub(r"\s+", " ", text).strip()
+
+    @staticmethod
+    def _focused_text():
+        """Liest ausschließlich den Inhalt des aktuell aktiven, zugänglichen Textfelds."""
+        control = auto.GetFocusedControl()
+        value_pattern = control.GetPattern(auto.PatternId.ValuePattern)
+        if value_pattern:
+            return value_pattern.Value
+        text_pattern = control.GetPattern(auto.PatternId.TextPattern)
+        if text_pattern:
+            return text_pattern.DocumentRange.GetText(-1)
+        return None
+
+    @staticmethod
+    def _find_correction(before, after, transcript):
+        start = before.find(transcript)
+        if start < 0:
+            return None
+        end = start + len(transcript)
+        matcher = SequenceMatcher(None, before, after, autojunk=False)
+        for tag, before_start, before_end, after_start, after_end in matcher.get_opcodes():
+            if tag != "replace" or before_end <= start or before_start >= end:
+                continue
+            old = before[before_start:before_end].strip(" \t\r\n.,;:!?\"'“”")
+            new = after[after_start:after_end].strip(" \t\r\n.,;:!?\"'“”")
+            if old and new and len(old) <= 50 and len(new) <= 50:
+                return old, new
+        return None
+
+    def _watch_for_correction(self, transcript, token):
+        """Beobachtet nach dem Einfügen höchstens 90 Sekunden lang das aktive Textfeld."""
+        try:
+            time.sleep(.7)
+            baseline = self._focused_text()
+            if not baseline or transcript not in baseline:
+                return
+            changed, changed_at = None, 0.0
+            deadline = time.time() + 90
+            while token == self.correction_token and time.time() < deadline:
+                time.sleep(.75)
+                current = self._focused_text()
+                if not current or current == baseline:
+                    continue
+                if current != changed:
+                    changed, changed_at = current, time.time()
+                    continue
+                if time.time() - changed_at >= 1.2:
+                    correction = self._find_correction(baseline, current, transcript)
+                    if correction:
+                        self.requestSuggestion.emit(*correction)
+                    return
+        except Exception:
+            # Manche Programme geben den Text bewusst nicht an Windows weiter.
+            # Das ist kein Fehler für die Diktierfunktion selbst.
+            return
+
+    def start_correction_watch(self, transcript):
+        self.correction_token += 1
+        if not self.settings.get("learning_enabled", True):
+            return
+        threading.Thread(
+            target=self._watch_for_correction,
+            args=(transcript, self.correction_token), daemon=True,
+        ).start()
+
+    @Slot(str, str)
+    def _set_suggestion(self, spoken, written):
+        if spoken.lower() == written.lower() or spoken in self.settings.get("replacements", {}):
+            return
+        self.suggestion = {"spoken": spoken, "written": written}
+        self.correctionSuggestionChanged.emit()
+        self.stateChanged.emit("Korrekturvorschlag im Wörterbuch bereit")
+        self.modeChanged.emit("suggestion")
+
+    def _save(self):
+        CONFIG.write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @Slot(result="QVariantList")
+    def history(self): return self.settings.get("history", [])
+
+    @Slot(result="QVariantList")
+    def rules(self): return [{"spoken": key, "written": value} for key, value in self.settings.get("replacements", {}).items()]
+
+    @Slot(result="QVariantMap")
+    def correction_suggestion(self): return self.suggestion or {}
+
+    @Slot(result=int)
+    def retrying_history_index(self): return self._retrying_history_index
+
+    @Slot()
+    def accept_suggestion(self):
+        if not self.suggestion:
+            return
+        self.settings.setdefault("replacements", {})[self.suggestion["spoken"]] = self.suggestion["written"]
+        self._save()
+        self.suggestion = None
+        self.rulesChanged.emit(); self.correctionSuggestionChanged.emit()
+        self.stateChanged.emit("Korrekturregel gespeichert")
+        self.modeChanged.emit("ready")
+
+    @Slot()
+    def reject_suggestion(self):
+        if self.suggestion:
+            self.suggestion = None
+            self.correctionSuggestionChanged.emit()
+            self.stateChanged.emit("Korrekturvorschlag verworfen")
+            self.modeChanged.emit("ready")
+
+    @Slot(result=bool)
+    def learning_enabled(self): return self.settings.get("learning_enabled", True)
+
+    @Slot(bool)
+    def set_learning_enabled(self, enabled):
+        self.settings["learning_enabled"] = enabled
+        self._save()
+
+    @Slot(result=str)
+    def current_source(self): return self.settings.get("transcription_source", "Groq (schnell & genau)")
+
+    @Slot(result=str)
+    def current_api_key(self): return self.settings.get("groq_api_key", "")
+
+    @Slot(str, str)
+    def add_rule(self, spoken, written):
+        if spoken.strip() and written.strip():
+            self.settings.setdefault("replacements", {})[spoken.strip()] = written.strip(); self._save(); self.rulesChanged.emit()
+
+    @Slot(str)
+    def delete_rule(self, spoken):
+        self.settings.get("replacements", {}).pop(spoken, None); self._save(); self.rulesChanged.emit()
+
+    @Slot(str, result=bool)
+    def copy_text(self, text):
+        if not text.strip():
+            return False
+        try:
+            DesktopApp.copy_only(text)
+            self.stateChanged.emit("Text in die Zwischenablage kopiert")
+            return True
+        except Exception as error:
+            self.stateChanged.emit(f"Kopieren fehlgeschlagen: {error}")
+            return False
+
+    @Slot(str, str)
+    def save_settings(self, source, key):
+        self.settings["transcription_source"] = source
+        self.settings["groq_api_key"] = key.strip()
+        self._save(); self.stateChanged.emit("Einstellungen gespeichert")
+
+    @Slot()
+    def show_main(self):
+        if self.window:
+            self.window.showNormal()
+            self._fit_window_on_screen(force_center=not self._window_positioned)
+            self.window.raise_(); self.window.requestActivate()
+        # Der Punkt bleibt bewusst sichtbar – auch bei aktivem Hauptfenster.
+        if self.orb: self.orb.show()
+
+    @Slot()
+    def hide_main(self):
+        # Nicht verstecken: minimierte Fenster bleiben in der Windows-Taskleiste.
+        if self.window: self.window.showMinimized()
+        if self.orb: self.orb.show()
+
+    def _fit_window_on_screen(self, force_center=False):
+        """Hält das Fenster innerhalb des nutzbaren Bereichs (inklusive Taskleiste)."""
+        if not self.window:
+            return
+        screen = self.window.screen() or self.app.primaryScreen()
+        area = screen.availableGeometry()
+        margin = 24
+        max_width = max(400, area.width() - margin * 2)
+        max_height = max(520, area.height() - margin * 2)
+        width = min(self.window.width(), max_width)
+        height = min(self.window.height(), max_height)
+        self.window.setWidth(width)
+        self.window.setHeight(height)
+        x, y = self.window.x(), self.window.y()
+        outside = x < area.x() or y < area.y() or x + width > area.right() + 1 or y + height > area.bottom() + 1
+        if force_center or outside:
+            self.window.setX(area.x() + (area.width() - width) // 2)
+            self.window.setY(area.y() + (area.height() - height) // 2)
+        self._window_positioned = True
+
+    @Slot()
+    def quit(self):
+        self._active = False
+        try: self._instance_socket.close()
+        except Exception: pass
+        if self.orb: self.orb.close()
+        self.app.quit()
+
+
+def main():
+    # Der native Windows-Control-Stil legt beim Hover eine helle Fläche über
+    # individuell gestaltete QML-Buttons. Basic respektiert unsere Hintergründe.
+    QQuickStyle.setStyle("Basic")
+    app = QApplication(sys.argv)
+    if APP_ICON.exists(): app.setWindowIcon(QIcon(str(APP_ICON)))
+    backend = Backend(app)
+    if not backend._active:
+        return 0
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("backend", backend)
+    engine.load(QUrl.fromLocalFile(str(ROOT / "stt.qml")))
+    if not engine.rootObjects(): return 1
+    backend.window = engine.rootObjects()[0]
+    backend.orb = StatusOrb(backend)
+    backend._fit_window_on_screen(force_center=True)
+    QTimer.singleShot(120, backend.hide_main)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

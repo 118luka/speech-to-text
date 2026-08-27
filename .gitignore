@@ -1,0 +1,20 @@
+# Persönliche Daten und lokale Laufzeitdateien – niemals committen
+desktop_settings.json
+update_settings.json
+recordings/
+last_recording.wav
+stt.log
+stt-update.log
+
+# Python / Builds
+__pycache__/
+*.py[cod]
+*.spec
+build/
+dist/
+
+# Nicht zur Speech-to-Text-App gehörende lokale Altdateien
+app.py
+app.js
+index.html
+server-benchmark/

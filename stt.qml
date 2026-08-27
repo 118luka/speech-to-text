@@ -1,0 +1,264 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Qt5Compat.GraphicalEffects
+
+ApplicationWindow {
+    id: window
+    width: 560; height: 760
+    minimumWidth: 420; minimumHeight: 680
+    visible: false
+    title: "Speech to Text"
+    color: "transparent"
+    flags: Qt.FramelessWindowHint | Qt.Window
+    property string page: "home"
+    property bool recording: false
+    property bool wideLayout: window.visibility === Window.Maximized
+    property var historyRows: backend.history()
+    property var ruleRows: backend.rules()
+    property var correctionSuggestion: backend.correction_suggestion()
+    property int retryingHistoryIndex: backend.retrying_history_index()
+    property var updateStatus: backend.update_status()
+    Shortcut { sequence: "Esc"; onActivated: backend.cancel() }
+
+    // Einheitliche SVG-Icons statt Textzeichen/Emojis.
+    component IconRoundButton: RoundButton {
+        property url iconSource: ""
+        property color iconColor: "#dce7e7"
+        text: ""
+        contentItem: Item {
+            Image {
+                id: iconImage
+                anchors.centerIn: parent
+                width: 21; height: 21
+                source: iconSource
+                visible: false
+            }
+            ColorOverlay {
+                anchors.fill: iconImage
+                source: iconImage
+                color: iconColor
+            }
+        }
+    }
+
+    Connections {
+        target: backend
+        function onRecordingChanged(active) { window.recording = active }
+        function onTranscriptChanged(text) { transcript.text = text }
+        function onHistoryChanged() { window.historyRows = backend.history() }
+        function onRulesChanged() { window.ruleRows = backend.rules() }
+        function onCorrectionSuggestionChanged() { window.correctionSuggestion = backend.correction_suggestion() }
+        function onRetryStateChanged() { window.retryingHistoryIndex = backend.retrying_history_index() }
+        function onUpdateStatusChanged() { window.updateStatus = backend.update_status() }
+    }
+
+    Rectangle {
+        id: appCard
+        width: window.wideLayout ? window.width : Math.min(window.width - 32, 520)
+        height: window.wideLayout ? window.height : Math.min(window.height - 32, 760)
+        anchors.centerIn: parent
+        radius: window.wideLayout ? 0 : 42
+        gradient: Gradient {
+            GradientStop { position: 0; color: "#3c454d" }
+            GradientStop { position: 0.47; color: "#252e36" }
+            GradientStop { position: 1; color: "#191d25" }
+        }
+        border.color: "#59646d"; border.width: window.wideLayout ? 0 : 1
+
+        MouseArea {
+            width: parent.width - 132; height: 40; anchors.top: parent.top; anchors.left: parent.left; anchors.margins: 14
+            onPressed: window.startSystemMove()
+        }
+        Row { anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 17; spacing: 5; z: 10
+            IconRoundButton {
+                id: minimizeButton; iconSource: "icons/minus.svg"; width: 27; height: 25
+                onClicked: backend.hide_main()
+                background: Rectangle { color: "transparent" }
+            }
+            IconRoundButton {
+                id: maximizeButton; iconSource: "icons/square.svg"; width: 27; height: 25
+                onClicked: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized()
+                background: Rectangle { color: "transparent" }
+            }
+            IconRoundButton {
+                id: closeButton; iconSource: "icons/x.svg"; iconColor: "#e8a1aa"; width: 27; height: 25
+                onClicked: backend.quit()
+                background: Rectangle { color: "transparent" }
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent; radius: parent.radius
+            color: "transparent"; border.width: 1; border.color: "#15191f"
+            anchors.margins: 3
+        }
+
+        Item {
+            id: home
+            anchors.fill: parent
+            visible: window.page === "home"
+            property bool compactHeight: height < 690
+
+            Text { anchors.top: parent.top; anchors.topMargin: 54; anchors.horizontalCenter: parent.horizontalCenter; text: "SPEECH TO TEXT"; color: "#96a0a7"; font.family: "Segoe UI"; font.pixelSize: 9; font.letterSpacing: 2 }
+            Text { anchors.top: parent.top; anchors.topMargin: 78; anchors.horizontalCenter: parent.horizontalCenter; text: "Speech to Text"; color: "#f0f4f3"; font.family: "Segoe UI"; font.pixelSize: 22; font.bold: true }
+            Text { anchors.top: parent.top; anchors.topMargin: 107; anchors.horizontalCenter: parent.horizontalCenter; text: "Dein persönliches Diktat"; color: "#b1b9bc"; font.family: "Segoe UI"; font.pixelSize: 11 }
+
+            Rectangle {
+                id: recordHalo
+                width: home.compactHeight ? 160 : 190; height: width; radius: width / 2
+                anchors.horizontalCenter: parent.horizontalCenter; anchors.top: parent.top; anchors.topMargin: home.compactHeight ? 125 : 145
+                gradient: Gradient { GradientStop { position: 0; color: recording ? "#ff5a69" : "#a05cff" } GradientStop { position: .32; color: "#1e7b81" } GradientStop { position: 1; color: "#1a1d25" } }
+                opacity: recording ? 1 : .75
+                SequentialAnimation on opacity { running: recording; loops: Animation.Infinite; NumberAnimation { to: .62; duration: 760 } NumberAnimation { to: 1; duration: 760 } }
+                layer.enabled: true
+                layer.effect: DropShadow { horizontalOffset: 0; verticalOffset: 14; radius: 28; samples: 28; color: "#090d14" }
+                Rectangle { anchors.centerIn: parent; width: parent.width - 16; height: width; radius: width / 2; color: "#101820"; border.color: "#465361"; border.width: 1 }
+                Row {
+                    anchors.centerIn: parent; spacing: 7
+                    Repeater { model: 6
+                        Rectangle { width: 4; height: [16,28,39,24,34,18][index]; radius: 2; anchors.verticalCenter: parent.verticalCenter; color: recording ? "#ffbdc4" : "#3dd6dc" }
+                    }
+                }
+                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.toggle() }
+            }
+
+            Text { anchors.top: recordHalo.bottom; anchors.topMargin: 17; anchors.horizontalCenter: parent.horizontalCenter; text: recording ? "AUFNAHME LÄUFT" : "BEREIT"; color: recording ? "#ffb8c0" : "#7ee0d2"; font.family: "Segoe UI"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.8 }
+            Text { id: status; anchors.top: recordHalo.bottom; anchors.topMargin: 39; width: parent.width - 80; anchors.horizontalCenter: parent.horizontalCenter; horizontalAlignment: Text.AlignHCenter; text: "Klicke auf den Kreis oder drücke Strg + Leertaste"; color: "#b5bdc0"; font.family: "Segoe UI"; font.pixelSize: 11; wrapMode: Text.WordWrap }
+            Connections { target: backend; function onStateChanged(value) { status.text = value } }
+
+            Rectangle { id: line; width: 190; height: 3; radius: 2; color: "#0c1117"; anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: navControls.top; anchors.bottomMargin: 34
+                Rectangle { width: recording ? 142 : 74; height: parent.height; radius: 2; gradient: Gradient { GradientStop { position: 0; color: "#46d8dc" } GradientStop { position: 1; color: recording ? "#ff5869" : "#a06bff" } } Behavior on width { NumberAnimation { duration: 220 } } }
+            }
+            Text { anchors.top: line.bottom; anchors.topMargin: 9; anchors.horizontalCenter: parent.horizontalCenter; text: "GROQ · WHISPER LARGE-V3-TURBO"; color: "#929da2"; font.family: "Segoe UI"; font.pixelSize: 8; font.letterSpacing: 1.4 }
+
+            Row { id: navControls; anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: dictionaryButton.top; anchors.bottomMargin: 14; spacing: 18
+                Column { width: 86; spacing: 7
+                    IconRoundButton { id: historyNavButton; anchors.horizontalCenter: parent.horizontalCenter; iconSource: "icons/clock-3.svg"; iconColor: "#8ce7f3"; width: 56; height: 56; onClicked: window.page = "history"; background: Rectangle { radius: 28; color: historyNavButton.hovered ? "#254a59" : "#193541"; border.color: "#5eb8cc"; border.width: 1 } }
+                    Text { width: parent.width; text: "Verlauf"; horizontalAlignment: Text.AlignHCenter; color: "#c7e9ee"; font.pixelSize: 10; font.bold: true }
+                }
+                Column { width: 100; spacing: 7
+                    IconRoundButton { id: recordNavButton; anchors.horizontalCenter: parent.horizontalCenter; iconSource: recording ? "icons/square.svg" : "icons/mic.svg"; iconColor: recording ? "#ffadb7" : "#53dce0"; width: 72; height: 72; onClicked: backend.toggle(); background: Rectangle { radius: 36; color: recordNavButton.hovered ? "#21343c" : "#18272e"; border.color: recording ? "#ff6978" : "#4bd0d5"; border.width: 2; layer.enabled: true; layer.effect: DropShadow { radius: 18; samples: 20; color: "#142b32" } } }
+                    Text { width: parent.width; text: recording ? "Aufnahme stoppen" : "Aufnahme starten"; horizontalAlignment: Text.AlignHCenter; color: recording ? "#ffc2c9" : "#c9f1f2"; font.pixelSize: 10; font.bold: true }
+                }
+                Column { width: 86; spacing: 7
+                    IconRoundButton { id: settingsNavButton; anchors.horizontalCenter: parent.horizontalCenter; iconSource: "icons/settings.svg"; iconColor: "#d7bcff"; width: 56; height: 56; onClicked: window.page = "settings"; background: Rectangle { radius: 28; color: settingsNavButton.hovered ? "#44345a" : "#302642"; border.color: "#9a7bc0"; border.width: 1 } }
+                    Text { width: parent.width; text: "Einstellungen"; horizontalAlignment: Text.AlignHCenter; color: "#e1d1f3"; font.pixelSize: 10; font.bold: true }
+                }
+            }
+            Button {
+                id: dictionaryButton
+                anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: transcriptCard.top; anchors.bottomMargin: 12
+                width: 196; height: 40; text: "WÖRTERBUCH"
+                onClicked: window.page = "dictionary"
+                background: Rectangle { radius: 20; color: dictionaryButton.hovered ? "#294451" : "#1c313b"; border.color: "#527986"; border.width: 1 }
+                contentItem: Item {
+                    Row {
+                        spacing: 8
+                        anchors.centerIn: parent
+                        Item {
+                            width: 16; height: 16
+                            Image { id: bookIcon; anchors.fill: parent; source: "icons/book-open.svg"; visible: false }
+                            ColorOverlay { anchors.fill: parent; source: bookIcon; color: "#8fe2ed" }
+                        }
+                        Text { text: dictionaryButton.text; color: "#d7eef1"; font.family: "Segoe UI"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.4; anchors.verticalCenter: parent.verticalCenter }
+                    }
+                }
+            }
+            Rectangle { id: transcriptCard; width: Math.min(parent.width - 48, 440); height: 88; radius: 16; color: "#15232b"; border.color: "#314852"; border.width: 1; opacity: transcript.text.length ? .98 : .72; anchors.bottom: parent.bottom; anchors.bottomMargin: 22; anchors.horizontalCenter: parent.horizontalCenter
+                Text { id: transcript; anchors.fill: parent; anchors.margins: 16; text: "Die letzte Transkription erscheint hier."; color: "#dce7e7"; font.family: "Segoe UI"; font.pixelSize: 11; lineHeight: 1.2; wrapMode: Text.WordWrap; elide: Text.ElideRight }
+                MouseArea { anchors.fill: parent; onClicked: if (transcript.text.length) backend.copy_text(transcript.text) }
+            }
+        }
+
+        Item { id: secondary; anchors.fill: parent; visible: window.page !== "home"
+            Rectangle { anchors.fill: parent; radius: window.wideLayout ? 0 : 42; color: "#202a33" }
+            Text { anchors.top: parent.top; anchors.topMargin: 50; anchors.horizontalCenter: parent.horizontalCenter; text: window.page === "history" ? "Verlauf" : window.page === "dictionary" ? "Wörterbuch" : "Einstellungen"; color: "#f2f4f2"; font.pixelSize: 25; font.bold: true; font.family: "Segoe UI" }
+            IconRoundButton { id: backButton; anchors.left: parent.left; anchors.leftMargin: 28; anchors.top: parent.top; anchors.topMargin: 41; iconSource: "icons/chevron-left.svg"; width: 34; height: 34; onClicked: window.page = "home"; background: Rectangle { color: "transparent" } }
+            Flickable { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.margins: 32; anchors.topMargin: 105; contentWidth: width; contentHeight: Math.max(height, pageContent.implicitHeight + 20); clip: true
+                Column { id: pageContent; width: parent.width; spacing: 14
+                    Repeater { model: window.page === "history" ? window.historyRows : []
+                        Rectangle { width: pageContent.width; height: Math.max(164, historyText.implicitHeight + 120); radius: 16; color: "#17212a"; border.color: modelData.status === "fehlgeschlagen" ? "#ba5967" : "#354450"
+                            property bool retrying: index === window.retryingHistoryIndex
+                            property bool copied: false
+                            property bool textExpanded: false
+                            property string fullText: modelData.text || (modelData.status === "abgebrochen" ? "Aufnahme abgebrochen – noch nicht transkribiert." : "Transkription fehlgeschlagen.")
+                            property bool hasLongText: fullText.length > 320
+                            function previewText(value) {
+                                return hasLongText && !textExpanded ? value.slice(0, 320).replace(/\s+$/, "") + " …" : value
+                            }
+                            function copyTranscript() {
+                                if (modelData.status === "fertig" && backend.copy_text(modelData.text)) {
+                                    copied = true
+                                    copyFeedbackTimer.restart()
+                                }
+                            }
+                            MouseArea { anchors.fill: parent; cursorShape: modelData.status === "fertig" ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: parent.copyTranscript() }
+                            Text { id: historyText; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.leftMargin: 18; anchors.rightMargin: 18; anchors.topMargin: 17; text: parent.previewText(parent.fullText); wrapMode: Text.WordWrap; color: "#e1e7e6"; font.pixelSize: 12; lineHeight: 1.25; font.family: "Segoe UI" }
+                            Text { anchors.left: parent.left; anchors.leftMargin: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 57; text: new Date((modelData.at || 0) * 1000).toLocaleString(); color: "#8ca0a5"; font.pixelSize: 9 }
+                            Text { anchors.right: parent.right; anchors.rightMargin: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 57; text: modelData.status === "fertig" ? "FERTIG" : modelData.status === "abgebrochen" ? "ABGEBROCHEN" : "ERNEUT VERSUCHEN"; color: modelData.status === "fertig" ? "#72d6b1" : "#ffabb5"; font.pixelSize: 9; font.bold: true }
+                            Button { id: copyHistoryButton; anchors.right: parent.right; anchors.rightMargin: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 104; height: 32; visible: modelData.status === "fertig"; text: parent.copied ? "Kopiert" : "Kopieren"; onClicked: parent.copyTranscript(); background: Rectangle { radius: 10; color: copyHistoryButton.parent.copied ? "#238b69" : "#3866e8" } contentItem: Text { text: copyHistoryButton.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
+                            Button { id: moreHistoryButton; anchors.left: parent.left; anchors.leftMargin: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 124; height: 32; visible: parent.hasLongText; text: parent.textExpanded ? "Weniger anzeigen" : "Mehr anzeigen"; onClicked: parent.textExpanded = !parent.textExpanded; background: Rectangle { radius: 10; color: "#202e39"; border.color: "#49626e" } contentItem: Text { text: moreHistoryButton.text; color: "#b9d3da"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
+                            Timer { id: copyFeedbackTimer; interval: 1800; repeat: false; onTriggered: parent.copied = false }
+                            Row { anchors.right: parent.right; anchors.rightMargin: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; spacing: 8; visible: modelData.status !== "fertig" && !parent.retrying
+                                ComboBox { id: retrySource; width: 145; height: 31; model: ["Groq (schnell & genau)", "Lokal (Whisper)"]; background: Rectangle { radius: 9; color: "#111a22"; border.color: "#3b4d58" } contentItem: Text { leftPadding: 9; text: retrySource.displayText; color: "#dfe7e5"; verticalAlignment: Text.AlignVCenter; font.pixelSize: 9 } }
+                                Button { id: retryButton; text: "Erneut versuchen"; height: 31; onClicked: backend.retry(index, retrySource.currentText); background: Rectangle { radius: 9; color: "#3866e8" } contentItem: Text { text: retryButton.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 9; font.bold: true } }
+                            }
+                            Row { anchors.right: parent.right; anchors.rightMargin: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; spacing: 9; visible: parent.retrying
+                                BusyIndicator { running: parent.visible; width: 28; height: 28 }
+                                Text { text: "Wird erneut versucht …"; color: "#a9c5ff"; font.pixelSize: 10; anchors.verticalCenter: parent.verticalCenter }
+                            }
+                        }
+                    }
+                    Column { visible: window.page === "dictionary"; width: parent.width; spacing: 10
+                        Rectangle {
+                            width: parent.width; height: visible ? 124 : 0; radius: 14
+                            visible: window.correctionSuggestion.spoken !== undefined
+                            color: "#213553"; border.color: "#5d8dff"
+                            Column {
+                                anchors.fill: parent; anchors.margins: 13; spacing: 7
+                                Text { text: "KORREKTURVORSCHLAG"; color: "#9db9ff"; font.pixelSize: 9; font.bold: true; font.letterSpacing: 1.1 }
+                                Text { text: "„" + (window.correctionSuggestion.spoken || "") + "“  →  „" + (window.correctionSuggestion.written || "") + "“"; color: "#f1f5ff"; font.pixelSize: 13; font.bold: true; elide: Text.ElideRight; width: parent.width }
+                                Row { spacing: 8
+                                    Button { id: acceptSuggestionButton; text: "Übernehmen"; height: 29; onClicked: backend.accept_suggestion(); background: Rectangle { radius: 8; color: "#3866e8" } contentItem: Text { text: acceptSuggestionButton.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
+                                    Button { id: rejectSuggestionButton; text: "Verwerfen"; height: 29; onClicked: backend.reject_suggestion(); background: Rectangle { radius: 8; color: "#17212a"; border.color: "#526473" } contentItem: Text { text: rejectSuggestionButton.text; color: "#c9d3d6"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10 } }
+                                }
+                            }
+                        }
+                        Text { text: "Eigene Schreibweise hinzufügen"; color: "#dce6e6"; font.pixelSize: 13; font.bold: true }
+                        Text { text: "Gesprochenes Wort"; color: "#aab8bc"; font.pixelSize: 11 }
+                        TextField { id: spoken; width: parent.width; placeholderText: "z. B. Asai"; color: "#eaf0ef"; placeholderTextColor: "#7b898e"; background: Rectangle { radius: 12; color: "#131c24"; border.color: "#3b4d58" } }
+                        Text { text: "So schreiben"; color: "#aab8bc"; font.pixelSize: 11 }
+                        TextField { id: written; width: parent.width; placeholderText: "z. B. Acai"; color: "#eaf0ef"; placeholderTextColor: "#7b898e"; background: Rectangle { radius: 12; color: "#131c24"; border.color: "#3b4d58" } }
+                        Button { id: addRuleButton; text: "Regel hinzufügen"; width: parent.width; onClicked: { backend.add_rule(spoken.text, written.text); spoken.text=""; written.text="" } background: Rectangle { radius: 12; color: "#3866e8" } contentItem: Text { text: addRuleButton.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.bold: true } }
+                        Repeater { model: window.ruleRows
+                            Rectangle { width: pageContent.width; height: 48; radius: 12; color: "#17212a"; Text { anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.leftMargin: 15; text: modelData.spoken + "  →  " + modelData.written; color: "#e1e7e6"; font.pixelSize: 12 } Button { id: deleteRuleButton; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: "×"; onClicked: backend.delete_rule(modelData.spoken); background: Rectangle { color: "transparent" } contentItem: Text { text: deleteRuleButton.text; color: "#e88b95"; font.pixelSize: 20 } } }
+                        }
+                    }
+                    Column { visible: window.page === "settings"; width: parent.width; spacing: 12
+                        Text { text: "Transkriptionsmodus"; color: "#aab8bc"; font.pixelSize: 11 }
+                        ComboBox { id: source; width: parent.width; model: ["Groq (schnell & genau)", "Lokal (Whisper)"]; currentIndex: backend.current_source() === "Lokal (Whisper)" ? 1 : 0; background: Rectangle { radius: 12; color: "#131c24"; border.color: "#3b4d58" } contentItem: Text { leftPadding: 14; text: source.displayText; color: "#eaf0ef"; verticalAlignment: Text.AlignVCenter } }
+                        Text { text: "Groq API-Schlüssel"; color: "#aab8bc"; font.pixelSize: 11 }
+                        TextField { id: apiKey; width: parent.width; text: backend.current_api_key(); echoMode: TextInput.Password; placeholderText: "Schlüssel einfügen"; color: "#eaf0ef"; placeholderTextColor: "#7b898e"; background: Rectangle { radius: 12; color: "#131c24"; border.color: "#3b4d58" } }
+                        Button { id: saveButton; text: "Speichern"; width: parent.width; onClicked: backend.save_settings(source.currentText, apiKey.text); background: Rectangle { radius: 12; color: "#3866e8" } contentItem: Text { text: saveButton.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.bold: true } }
+                        Text { text: "Der Schlüssel bleibt nur auf diesem PC."; color: "#89979b"; font.pixelSize: 10 }
+                        Rectangle { width: parent.width; height: 1; color: "#354450" }
+                        Row { width: parent.width
+                            Text { text: "Aus Korrekturen lernen"; color: "#dce6e6"; font.pixelSize: 13; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+                            Switch { id: learningSwitch; anchors.right: parent.right; checked: backend.learning_enabled(); onToggled: backend.set_learning_enabled(checked) }
+                        }
+                        Text { width: parent.width; text: "Nach einem Diktat prüft die App höchstens 90 Sekunden lang Änderungen im aktiven Textfeld. Sie speichert nichts automatisch – jede Regel muss von dir bestätigt werden."; color: "#89979b"; font.pixelSize: 10; wrapMode: Text.WordWrap }
+                        Rectangle { width: parent.width; height: 1; color: "#354450" }
+                        Text { text: "App-Updates"; color: "#dce6e6"; font.pixelSize: 13; font.bold: true }
+                        Text { width: parent.width; text: window.updateStatus.message || "Update-Status wird geprüft …"; color: window.updateStatus.state === "available" ? "#9dc4ff" : "#89979b"; font.pixelSize: 10; wrapMode: Text.WordWrap }
+                        Row { spacing: 8
+                            Button { id: checkUpdatesButton; text: "Nach Updates suchen"; height: 34; onClicked: backend.check_for_updates(); background: Rectangle { radius: 10; color: checkUpdatesButton.hovered ? "#294451" : "#203541"; border.color: "#527986" } contentItem: Text { text: checkUpdatesButton.text; color: "#d7eef1"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
+                            Button { id: installUpdateButton; text: "Aktualisieren"; height: 34; visible: window.updateStatus.state === "available"; onClicked: backend.install_update(); background: Rectangle { radius: 10; color: installUpdateButton.hovered ? "#4b7af0" : "#3866e8" } contentItem: Text { text: installUpdateButton.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    onClosing: function(close) { close.accepted = false; backend.quit() }
+}
