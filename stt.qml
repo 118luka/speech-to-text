@@ -19,6 +19,8 @@ ApplicationWindow {
     property var correctionSuggestion: backend.correction_suggestion()
     property int retryingHistoryIndex: backend.retrying_history_index()
     property var updateStatus: backend.update_status()
+    property int setupStep: 0
+    property string onboardingMessage: ""
     Shortcut { sequence: "Esc"; onActivated: backend.cancel() }
 
     // Einheitliche SVG-Icons statt Textzeichen/Emojis.
@@ -46,11 +48,16 @@ ApplicationWindow {
         target: backend
         function onRecordingChanged(active) { window.recording = active }
         function onTranscriptChanged(text) { transcript.text = text }
+        function onStateChanged(value) { status.text = value; window.onboardingMessage = value }
         function onHistoryChanged() { window.historyRows = backend.history() }
         function onRulesChanged() { window.ruleRows = backend.rules() }
         function onCorrectionSuggestionChanged() { window.correctionSuggestion = backend.correction_suggestion() }
         function onRetryStateChanged() { window.retryingHistoryIndex = backend.retrying_history_index() }
         function onUpdateStatusChanged() { window.updateStatus = backend.update_status() }
+    }
+    Component.onCompleted: {
+        if (backend.onboarding_needed())
+            window.page = "onboarding"
     }
 
     Rectangle {
@@ -125,8 +132,6 @@ ApplicationWindow {
 
             Text { anchors.top: recordHalo.bottom; anchors.topMargin: 17; anchors.horizontalCenter: parent.horizontalCenter; text: recording ? "AUFNAHME LÄUFT" : "BEREIT"; color: recording ? "#ffb8c0" : "#7ee0d2"; font.family: "Segoe UI"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.8 }
             Text { id: status; anchors.top: recordHalo.bottom; anchors.topMargin: 39; width: parent.width - 80; anchors.horizontalCenter: parent.horizontalCenter; horizontalAlignment: Text.AlignHCenter; text: "Klicke auf den Kreis oder drücke Strg + Leertaste"; color: "#b5bdc0"; font.family: "Segoe UI"; font.pixelSize: 11; wrapMode: Text.WordWrap }
-            Connections { target: backend; function onStateChanged(value) { status.text = value } }
-
             Rectangle { id: line; width: 190; height: 3; radius: 2; color: "#0c1117"; anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: navControls.top; anchors.bottomMargin: 34
                 Rectangle { width: recording ? 142 : 74; height: parent.height; radius: 2; gradient: Gradient { GradientStop { position: 0; color: "#46d8dc" } GradientStop { position: 1; color: recording ? "#ff5869" : "#a06bff" } } Behavior on width { NumberAnimation { duration: 220 } } }
             }
@@ -171,7 +176,87 @@ ApplicationWindow {
             }
         }
 
-        Item { id: secondary; anchors.fill: parent; visible: window.page !== "home"
+        Item {
+            id: onboarding
+            anchors.fill: parent
+            visible: window.page === "onboarding"
+            Rectangle { anchors.fill: parent; radius: window.wideLayout ? 0 : 42; color: "#17232c" }
+            Column {
+                id: setupShell
+                width: Math.min(parent.width - 64, 460)
+                anchors.centerIn: parent
+                spacing: 16
+                Text { text: "SPEECH TO TEXT"; color: "#7edce8"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 2 }
+                Text { text: "Kurze Einrichtung"; color: "#f1f6f5"; font.pixelSize: 27; font.bold: true }
+                Text { text: "Schritt " + (window.setupStep + 1) + " von 3"; color: "#9fafb2"; font.pixelSize: 11 }
+                Rectangle { width: parent.width; height: 4; radius: 2; color: "#0f181e"
+                    Rectangle { width: parent.width * ((window.setupStep + 1) / 3); height: parent.height; radius: 2; color: "#4bd0d5"; Behavior on width { NumberAnimation { duration: 180 } } }
+                }
+                StackLayout {
+                    width: parent.width; height: 250; currentIndex: window.setupStep
+                    Item {
+                        Column { width: parent.width; spacing: 12
+                            Text { text: "1. Mikrofon freigeben"; color: "#e6eeee"; font.pixelSize: 18; font.bold: true }
+                            Text { width: parent.width; text: "Windows fragt beim ersten Zugriff möglicherweise nach einer Freigabe. Falls dein Mikrofon nicht erkannt wird, öffne die Windows-Einstellungen und aktiviere den Mikrofonzugriff für Desktop-Apps."; color: "#aab9bc"; font.pixelSize: 11; lineHeight: 1.25; wrapMode: Text.WordWrap }
+                            Row { spacing: 9
+                                Button { id: openMicSettings; text: "Mikrofon-Einstellungen"; height: 38; onClicked: backend.open_microphone_settings(); background: Rectangle { radius: 11; color: openMicSettings.hovered ? "#294451" : "#203541"; border.color: "#527986" } contentItem: Text { text: openMicSettings.text; color: "#d7eef1"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
+                                Button { id: testMic; text: "Mikrofon testen"; height: 38; onClicked: backend.test_microphone(); background: Rectangle { radius: 11; color: testMic.hovered ? "#4b7af0" : "#3866e8" } contentItem: Text { text: testMic.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
+                            }
+                            Text { width: parent.width; text: window.onboardingMessage || "Tipp: Sprich beim Test kurz in dein Mikrofon."; color: "#86d8bd"; font.pixelSize: 10; wrapMode: Text.WordWrap }
+                        }
+                    }
+                    Item {
+                        Column { width: parent.width; spacing: 12
+                            Text { text: "2. Groq verbinden"; color: "#e6eeee"; font.pixelSize: 18; font.bold: true }
+                            Text { width: parent.width; text: "Für schnelle und genaue Transkriptionen brauchst du einen eigenen Groq-API-Schlüssel. Er bleibt ausschließlich auf diesem PC und wird nie auf GitHub gespeichert."; color: "#aab9bc"; font.pixelSize: 11; lineHeight: 1.25; wrapMode: Text.WordWrap }
+                            Button { id: openGroq; text: "Groq-Schlüssel erstellen"; width: 176; height: 38; onClicked: backend.open_groq_keys(); background: Rectangle { radius: 11; color: openGroq.hovered ? "#294451" : "#203541"; border.color: "#527986" } contentItem: Text { text: openGroq.text; color: "#d7eef1"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
+                            TextField { id: setupApiKey; width: parent.width; height: 42; echoMode: TextInput.Password; placeholderText: "Groq-API-Schlüssel hier einfügen"; color: "#ecf4f2"; placeholderTextColor: "#809095"; background: Rectangle { radius: 11; color: "#101a21"; border.color: "#45616b" } }
+                            Text { text: "Du kannst diesen Schritt auch überspringen und später lokalen Whisper verwenden."; color: "#849599"; font.pixelSize: 10 }
+                        }
+                    }
+                    Item {
+                        Column { width: parent.width; spacing: 12
+                            Text { text: "3. Bereit zum Diktieren"; color: "#e6eeee"; font.pixelSize: 18; font.bold: true }
+                            Text { width: parent.width; text: "Wähle deinen Startmodus. Du kannst ihn später jederzeit unter Einstellungen ändern."; color: "#aab9bc"; font.pixelSize: 11; lineHeight: 1.25; wrapMode: Text.WordWrap }
+                            ComboBox { id: setupSource; width: parent.width; height: 42; model: ["Groq (schnell & genau)", "Lokal (Whisper)"]; currentIndex: setupApiKey.text.length > 0 ? 0 : 1; background: Rectangle { radius: 11; color: "#101a21"; border.color: "#45616b" } contentItem: Text { leftPadding: 14; text: setupSource.displayText; color: "#eaf0ef"; verticalAlignment: Text.AlignVCenter } }
+                            Rectangle { width: parent.width; height: 58; radius: 12; color: "#18312f"; border.color: "#397d72"
+                                Text { anchors.fill: parent; anchors.margins: 12; text: "Fertig. Danach startest du Aufnahmen mit Strg + Leertaste, auch wenn die App minimiert ist."; color: "#bdebe0"; font.pixelSize: 10; wrapMode: Text.WordWrap; verticalAlignment: Text.AlignVCenter }
+                            }
+                        }
+                    }
+                }
+                RowLayout { width: parent.width; spacing: 9
+                    Button {
+                        id: skipSetup; text: "Später einrichten"; visible: window.setupStep < 2; height: 40
+                        onClicked: { backend.finish_onboarding(); window.page = "home" }
+                        background: Rectangle { radius: 12; color: "transparent"; border.color: "#4b616a" }
+                        contentItem: Text { text: skipSetup.text; color: "#b6c8cc"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true }
+                    }
+                    Item { width: 1; height: 1; Layout.fillWidth: true }
+                    Button {
+                        id: setupBack; text: "Zurück"; visible: window.setupStep > 0; height: 40
+                        onClicked: window.setupStep -= 1
+                        background: Rectangle { radius: 12; color: "#20313a"; border.color: "#4b616a" }
+                        contentItem: Text { text: setupBack.text; color: "#cbd9da"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true }
+                    }
+                    Button {
+                        id: setupNext; text: window.setupStep === 2 ? "Einrichtung abschließen" : "Weiter"; height: 40
+                        onClicked: {
+                            if (window.setupStep < 2)
+                                window.setupStep += 1
+                            else {
+                                backend.complete_onboarding(setupSource.currentText, setupApiKey.text)
+                                window.page = "home"
+                            }
+                        }
+                        background: Rectangle { radius: 12; color: setupNext.hovered ? "#4b7af0" : "#3866e8" }
+                        contentItem: Text { text: setupNext.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true }
+                    }
+                }
+            }
+        }
+
+        Item { id: secondary; anchors.fill: parent; visible: window.page === "history" || window.page === "dictionary" || window.page === "settings"
             Rectangle { anchors.fill: parent; radius: window.wideLayout ? 0 : 42; color: "#202a33" }
             Text { anchors.top: parent.top; anchors.topMargin: 50; anchors.horizontalCenter: parent.horizontalCenter; text: window.page === "history" ? "Verlauf" : window.page === "dictionary" ? "Wörterbuch" : "Einstellungen"; color: "#f2f4f2"; font.pixelSize: 25; font.bold: true; font.family: "Segoe UI" }
             IconRoundButton { id: backButton; anchors.left: parent.left; anchors.leftMargin: 28; anchors.top: parent.top; anchors.topMargin: 41; iconSource: "icons/chevron-left.svg"; width: 34; height: 34; onClicked: window.page = "home"; background: Rectangle { color: "transparent" } }
@@ -254,6 +339,12 @@ ApplicationWindow {
                         Row { spacing: 8
                             Button { id: checkUpdatesButton; text: "Nach Updates suchen"; height: 34; onClicked: backend.check_for_updates(); background: Rectangle { radius: 10; color: checkUpdatesButton.hovered ? "#294451" : "#203541"; border.color: "#527986" } contentItem: Text { text: checkUpdatesButton.text; color: "#d7eef1"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
                             Button { id: installUpdateButton; text: "Aktualisieren"; height: 34; visible: window.updateStatus.state === "available"; onClicked: backend.install_update(); background: Rectangle { radius: 10; color: installUpdateButton.hovered ? "#4b7af0" : "#3866e8" } contentItem: Text { text: installUpdateButton.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
+                        }
+                        Button {
+                            id: restartSetupButton; text: "Einrichtung erneut öffnen"; width: parent.width; height: 34
+                            onClicked: { window.setupStep = 0; window.page = "onboarding" }
+                            background: Rectangle { radius: 10; color: "transparent"; border.color: "#4b616a" }
+                            contentItem: Text { text: restartSetupButton.text; color: "#b6c8cc"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true }
                         }
                     }
                 }

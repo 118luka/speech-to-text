@@ -70,6 +70,7 @@ def read_config():
     defaults = {
         "model": "base", "transcription_source": "Groq (schnell & genau)", "groq_api_key": "",
         "audio_duck": "Aus", "learning_enabled": True, "voice_commands": True,
+        "onboarding_completed": False,
         "replacements": {"Asai": "Acai"}, "history": [],
     }
     try:

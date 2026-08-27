@@ -19,7 +19,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot, QUrl
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QWidget
@@ -107,6 +107,7 @@ class Backend(QObject):
         self.correction_token = 0
         self.suggestion = None
         self._retrying_history_index = -1
+        self._microphone_test_active = False
         self.updater = UpdateManager(ROOT)
         self._update_status = {"state": "checking", "message": "Update-Status wird geprüft …"}
         self._window_positioned = False
@@ -553,6 +554,56 @@ class Backend(QObject):
         self.settings["transcription_source"] = source
         self.settings["groq_api_key"] = key.strip()
         self._save(); self.stateChanged.emit("Einstellungen gespeichert")
+
+    @Slot(result=bool)
+    def onboarding_needed(self):
+        return not self.settings.get("onboarding_completed", False)
+
+    @Slot()
+    def finish_onboarding(self):
+        self.settings["onboarding_completed"] = True
+        self._save()
+
+    @Slot(str, str)
+    def complete_onboarding(self, source, key):
+        self.settings["transcription_source"] = source
+        self.settings["groq_api_key"] = key.strip()
+        self.settings["onboarding_completed"] = True
+        self._save()
+        self.stateChanged.emit("Einrichtung abgeschlossen – Speech to Text ist bereit")
+
+    @Slot()
+    def open_microphone_settings(self):
+        QDesktopServices.openUrl(QUrl("ms-settings:privacy-microphone"))
+
+    @Slot()
+    def open_groq_keys(self):
+        QDesktopServices.openUrl(QUrl("https://console.groq.com/keys"))
+
+    @Slot()
+    def test_microphone(self):
+        if self.recording or self._microphone_test_active:
+            return
+        try:
+            self.recorder.start()
+            self._microphone_test_active = True
+            self.stateChanged.emit("Mikrofon wird getestet – sprich kurz etwas …")
+            QTimer.singleShot(1500, self._finish_microphone_test)
+        except Exception as error:
+            self.stateChanged.emit(f"Mikrofon wurde nicht erkannt: {error}")
+
+    def _finish_microphone_test(self):
+        try:
+            if self.recorder.stream:
+                self.recorder.stream.stop()
+                self.recorder.stream.close()
+                self.recorder.stream = None
+            self.recorder.frames = []
+            self.stateChanged.emit("Mikrofon erkannt – Test erfolgreich")
+        except Exception as error:
+            self.stateChanged.emit(f"Mikrofontest fehlgeschlagen: {error}")
+        finally:
+            self._microphone_test_active = False
 
     @Slot()
     def show_main(self):
