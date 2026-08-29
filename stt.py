@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from collections import deque
 from difflib import SequenceMatcher
 import json
 import logging
@@ -20,13 +21,6 @@ from pathlib import Path
 
 import numpy as np
 import sounddevice as sd
-import tkinter as tk
-from tkinter import ttk
-import customtkinter as ctk
-import whisper
-import uiautomation as auto
-from winrt.windows.applicationmodel.datatransfer import Clipboard, ClipboardContentOptions, DataPackage
-from pycaw.pycaw import AudioUtilities
 
 
 ROOT = Path(__file__).parent.resolve()
@@ -61,9 +55,19 @@ def run_ffmpeg_without_window(*args, **kwargs):
     return subprocess.run(*args, **kwargs)
 
 
-# `whisper.audio` importiert `run` direkt. Diese gezielte Ersetzung betrifft
-# nur das Dekodieren der Audiodatei für Whisper.
-whisper.audio.run = run_ffmpeg_without_window
+_whisper_module = None
+
+
+def load_whisper_model(name, *, download_root):
+    """Importiert Whisper/Torch erst, wenn die lokale Transkription es braucht."""
+    global _whisper_module
+    if _whisper_module is None:
+        import whisper
+        # `whisper.audio` importiert `run` direkt. Diese gezielte Ersetzung
+        # betrifft nur das Dekodieren der Audiodatei für Whisper.
+        whisper.audio.run = run_ffmpeg_without_window
+        _whisper_module = whisper
+    return _whisper_module.load_model(name, download_root=download_root)
 
 
 def read_config():
@@ -87,16 +91,22 @@ class Recorder:
         self.frames = []
         self.stream = None
         self.level = 0.0
+        self.waveform = deque(maxlen=48)
         self.duration = 0.0
 
     def start(self):
         self.frames = []
+        self.waveform.clear()
         self.stream = sd.InputStream(samplerate=16000, channels=1, dtype="float32", callback=self._capture)
         self.stream.start()
 
     def _capture(self, data, frames, time_info, status):
         self.frames.append(data.copy())
         self.level = float(np.sqrt(np.mean(np.square(data))))
+        # Kurze tatsächliche RMS-Ausschnitte für die Live-Wellenform im Orb.
+        # Es werden nur Pegelwerte, kein weiteres Audio gespeichert.
+        for part in np.array_split(np.abs(data[:, 0]), 6):
+            self.waveform.append(float(np.sqrt(np.mean(np.square(part)))))
 
     def stop_to_file(self) -> Path:
         self.stream.stop()
@@ -125,6 +135,7 @@ class AudioDucker:
     def apply(self, mode):
         if mode == "Aus":
             return
+        from pycaw.pycaw import AudioUtilities
         self.volume = AudioUtilities.GetSpeakers().EndpointVolume
         self.previous_level = self.volume.GetMasterVolumeLevelScalar()
         self.previous_mute = bool(self.volume.GetMute())
@@ -149,6 +160,12 @@ class AudioDucker:
 
 class DesktopApp:
     def __init__(self):
+        # Die alte Tk-Oberfläche gehört nicht zum Qt-Startpfad und wird daher
+        # nur geladen, falls diese Legacy-Klasse wirklich gestartet wird.
+        global tk, ttk, ctk
+        import tkinter as tk
+        from tkinter import ttk
+        import customtkinter as ctk
         self.instance_socket = None
         self.instance_active = False
         self.is_secondary_instance = not self.acquire_single_instance()
@@ -877,6 +894,7 @@ class DesktopApp:
     @staticmethod
     def focused_text():
         """Liest nur den Inhalt des aktuell fokussierten, zugänglichen Textfelds."""
+        import uiautomation as auto
         control = auto.GetFocusedControl()
         value_pattern = control.GetPattern(auto.PatternId.ValuePattern)
         if value_pattern:
@@ -1031,7 +1049,7 @@ class DesktopApp:
                 choice = self.model_var.get()
                 if self.model_name != choice:
                     self.root.after(0, lambda: self.state.set(f"Aktiviere {choice} im Arbeitsspeicher … (einmal pro Programmstart)"))
-                    self.model = whisper.load_model(choice, download_root=str(CACHE))
+                    self.model = load_whisper_model(choice, download_root=str(CACHE))
                     self.model_name = choice
                 # `verbose=False` würde einen tqdm-Fortschrittsbalken aktivieren.
                 # Bei pythonw existiert kein Terminal und tqdm bricht dann mit
@@ -1168,6 +1186,7 @@ class DesktopApp:
     @staticmethod
     def clear_clipboard():
         try:
+            from winrt.windows.applicationmodel.datatransfer import Clipboard
             Clipboard.clear()
             logger.info("Vorherige STT-Ausgabe aus Zwischenablage gelöscht")
         except Exception:
@@ -1191,6 +1210,7 @@ class DesktopApp:
     def copy_only(text):
         if not isinstance(text, str) or not text.strip():
             raise RuntimeError("Kein Text zum Kopieren vorhanden")
+        from winrt.windows.applicationmodel.datatransfer import Clipboard, ClipboardContentOptions, DataPackage
         package = DataPackage()
         package.set_text(text)
         options = ClipboardContentOptions()

@@ -23,10 +23,8 @@ from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QWidget
-import whisper
-import uiautomation as auto
 
-from stt import APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, read_config
+from stt import APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, read_config
 from update_manager import UpdateManager
 
 
@@ -42,6 +40,9 @@ class StatusOrb(QWidget):
         super().__init__()
         self.backend = backend
         self.mode = "ready"
+        self._visual_timer = QTimer(self)
+        self._visual_timer.setInterval(55)
+        self._visual_timer.timeout.connect(self.update)
         self.setFixedSize(58, 58)
         self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -51,6 +52,10 @@ class StatusOrb(QWidget):
 
     def set_mode(self, mode: str):
         self.mode = mode
+        if mode == "recording":
+            self._visual_timer.start()
+        else:
+            self._visual_timer.stop()
         self.update()
 
     def mousePressEvent(self, event):
@@ -70,9 +75,16 @@ class StatusOrb(QWidget):
         painter.drawEllipse(4, 4, 50, 50)
         painter.setPen(QPen(QColor("white"), 3, Qt.SolidLine, Qt.RoundCap))
         if self.mode == "recording":
-            for index, height in enumerate((10, 19, 13, 23)):
-                x = 19 + index * 7
-                painter.drawLine(x, 29 - height // 2, x, 29 + height // 2)
+            # Jede Säule basiert auf der tatsächlich aufgenommenen
+            # Mikrofonlautstärke der letzten Millisekunden.
+            levels = list(self.backend.recorder.waveform)[-14:]
+            if not levels:
+                levels = [0.0]
+            count = len(levels)
+            for index, level in enumerate(levels):
+                x = 13 + (index + .5) * 32 / count
+                height = 3 + min(19, int((level ** .5) * 180))
+                painter.drawLine(int(x), 29 - height // 2, int(x), 29 + height // 2)
         elif self.mode == "working":
             painter.drawArc(18, 18, 22, 22, 35 * 16, 260 * 16)
         elif self.mode == "microphone_warning":
@@ -309,7 +321,7 @@ class Backend(QObject):
             choice = self.settings.get("model", "small")
             if self.model_name != choice:
                 self.stateChanged.emit(f"Aktiviere {choice} im Arbeitsspeicher …")
-                self.model = whisper.load_model(choice, download_root=str(CACHE))
+                self.model = load_whisper_model(choice, download_root=str(CACHE))
                 self.model_name = choice
             return self.model.transcribe(str(audio_file), language="de", fp16=False, temperature=0, verbose=None)["text"]
         return self._groq(audio_file)
@@ -448,6 +460,7 @@ class Backend(QObject):
     @staticmethod
     def _focused_text():
         """Liest ausschließlich den Inhalt des aktuell aktiven, zugänglichen Textfelds."""
+        import uiautomation as auto
         control = auto.GetFocusedControl()
         value_pattern = control.GetPattern(auto.PatternId.ValuePattern)
         if value_pattern:
