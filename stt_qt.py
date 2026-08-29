@@ -60,7 +60,10 @@ class StatusOrb(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        colors = {"recording": "#ef495a", "working": "#456cf4", "error": "#c8475b", "suggestion": "#8b62df"}
+        colors = {
+            "recording": "#ef495a", "working": "#456cf4", "error": "#c8475b",
+            "suggestion": "#8b62df", "microphone_warning": "#eaa93d",
+        }
         color = QColor(colors.get(self.mode, "#20b978"))
         painter.setBrush(color)
         painter.setPen(QPen(QColor("#8bf0c1") if self.mode == "ready" else color.lighter(140), 2))
@@ -72,6 +75,13 @@ class StatusOrb(QWidget):
                 painter.drawLine(x, 29 - height // 2, x, 29 + height // 2)
         elif self.mode == "working":
             painter.drawArc(18, 18, 22, 22, 35 * 16, 260 * 16)
+        elif self.mode == "microphone_warning":
+            # Kein sicherer Beweis für ein stummes Mikrofon, aber ein klarer
+            # Hinweis, dass seit dem Aufnahmestart kein Eingangssignal ankommt.
+            painter.setPen(QPen(QColor("#1b2026"), 4, Qt.SolidLine, Qt.RoundCap))
+            painter.drawLine(29, 16, 29, 32)
+            painter.setBrush(QColor("#1b2026")); painter.setPen(Qt.NoPen)
+            painter.drawEllipse(27, 38, 4, 4)
         else:
             painter.setBrush(QColor("white")); painter.setPen(Qt.NoPen)
             painter.drawRoundedRect(24, 15, 10, 17, 5, 5)
@@ -108,6 +118,7 @@ class Backend(QObject):
         self.suggestion = None
         self._retrying_history_index = -1
         self._microphone_test_active = False
+        self._microphone_watch_token = 0
         self.updater = UpdateManager(ROOT)
         self._update_status = {"state": "checking", "message": "Update-Status wird geprüft …"}
         self._window_positioned = False
@@ -202,6 +213,7 @@ class Backend(QObject):
     def toggle(self):
         if self.recording:
             self.recording = False
+            self._microphone_watch_token += 1
             self.ducker.restore()
             self.recordingChanged.emit(False)
             self.modeChanged.emit("working")
@@ -213,9 +225,12 @@ class Backend(QObject):
             self.recorder.start()
             self.ducker.apply(self.settings.get("audio_duck", "Aus"))
             self.recording = True
+            self._microphone_watch_token += 1
+            watch_token = self._microphone_watch_token
             self.recordingChanged.emit(True)
             self.modeChanged.emit("recording")
             self.stateChanged.emit("Aufnahme läuft")
+            threading.Thread(target=self._watch_microphone_signal, args=(watch_token,), daemon=True).start()
         except Exception as error:
             self.stateChanged.emit(f"Mikrofonfehler: {error}")
             self.modeChanged.emit("error")
@@ -227,6 +242,7 @@ class Backend(QObject):
             return
         try:
             self.recording = False
+            self._microphone_watch_token += 1
             self.ducker.restore()
             audio_file = self.recorder.stop_to_file()
             audio_name = DesktopApp.archive_audio(audio_file)
@@ -240,6 +256,28 @@ class Backend(QObject):
             self.modeChanged.emit("ready")
         except Exception as error:
             self.stateChanged.emit(f"Abbruchfehler: {error}"); self.modeChanged.emit("error")
+
+    def _watch_microphone_signal(self, token):
+        """Warnt erst nach einigen Sekunden ohne jedes Eingangssignal.
+
+        Stille und ein stummgeschaltetes Mikrofon lassen sich technisch nicht
+        zuverlässig unterscheiden. Deshalb ist dies bewusst eine Warnung und
+        kein Fehlerzustand: Sprechen hebt sie sofort wieder auf.
+        """
+        quiet_since = time.monotonic()
+        warning_visible = False
+        while self.recording and token == self._microphone_watch_token:
+            if self.recorder.level >= 0.00035:
+                quiet_since = time.monotonic()
+                if warning_visible:
+                    warning_visible = False
+                    self.modeChanged.emit("recording")
+                    self.stateChanged.emit("Aufnahme läuft")
+            elif not warning_visible and time.monotonic() - quiet_since >= 3.0:
+                warning_visible = True
+                self.modeChanged.emit("microphone_warning")
+                self.stateChanged.emit("Kein Mikrofonsignal – Mikrofon möglicherweise stumm")
+            time.sleep(0.2)
 
     def _transcribe(self):
         audio_file = None
