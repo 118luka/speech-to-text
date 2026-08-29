@@ -185,15 +185,15 @@ class Backend(QObject):
             was_down = is_down
             time.sleep(0.03)
 
-    def _check_updates(self):
-        self._update_status = self.updater.check()
+    def _check_updates(self, interactive=False):
+        self._update_status = self.updater.check(interactive=interactive)
         self.updateStatusChanged.emit()
 
     @Slot()
     def check_for_updates(self):
         self._update_status = {"state": "checking", "message": "Es wird nach Updates gesucht …"}
         self.updateStatusChanged.emit()
-        threading.Thread(target=self._check_updates, daemon=True).start()
+        threading.Thread(target=self._check_updates, kwargs={"interactive": True}, daemon=True).start()
 
     @Slot(result="QVariantMap")
     def update_status(self):
