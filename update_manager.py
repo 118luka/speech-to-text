@@ -76,8 +76,15 @@ class UpdateManager:
                 return {"state": "current", "message": "Diese App ist auf dem neuesten Stand."}
             ancestor = _run_git(self.root, "merge-base", "--is-ancestor", "HEAD", f"origin/{branch}")
             if ancestor.returncode == 0:
-                return {"state": "available", "message": f"Neue Version verfügbar ({remote.stdout.strip()[:7]}).", "branch": branch}
-            return {"state": "manual", "message": "Der lokale Stand weicht von der veröffentlichten Version ab."}
+                return {
+                    "state": "available",
+                    "message": "Neue Version verfügbar – mit „Jetzt aktualisieren“ wird die App neu gestartet und automatisch aktualisiert.",
+                    "branch": branch,
+                }
+            return {
+                "state": "local_newer",
+                "message": "Diese Installation enthält eine neuere, noch nicht veröffentlichte Version. Ein Update ist hier nicht nötig.",
+            }
         except (OSError, subprocess.TimeoutExpired):
             return {"state": "error", "message": "Update-Prüfung konnte nicht abgeschlossen werden."}
 
