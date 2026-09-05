@@ -340,15 +340,15 @@ ApplicationWindow {
                         }
                         Text { width: parent.width; text: "Aus lässt die Lautstärke unverändert. „Leiser“ senkt die aktuelle Windows-Lautstärke nur während des Diktats; danach wird exakt der vorherige Wert wiederhergestellt."; color: "#89979b"; font.pixelSize: 10; wrapMode: Text.WordWrap }
                         Rectangle { width: parent.width; height: 1; color: "#354450" }
-                        Row { width: parent.width
-                            Text { text: "Aus Korrekturen lernen"; color: "#dce6e6"; font.pixelSize: 13; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
-                            Switch { id: learningSwitch; anchors.right: parent.right; checked: backend.learning_enabled(); onToggled: backend.set_learning_enabled(checked) }
+                        Rectangle { width: parent.width; height: 52; radius: 12; color: "#17212a"; border.color: "#3b4d58"
+                            Text { anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter; text: "Aus Korrekturen lernen"; color: "#dce6e6"; font.pixelSize: 13; font.bold: true }
+                            Button { id: learningSwitch; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: 76; height: 30; checkable: true; checked: backend.learning_enabled(); text: checked ? "AN" : "AUS"; onToggled: backend.set_learning_enabled(checked); background: Rectangle { radius: 15; color: learningSwitch.checked ? "#238b69" : "#2b3943"; border.color: learningSwitch.checked ? "#5bd6ad" : "#566a75" } contentItem: Text { text: learningSwitch.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
                         }
                         Text { width: parent.width; text: "Nach einem Diktat prüft die App höchstens 90 Sekunden lang Änderungen im aktiven Textfeld. Sie speichert nichts automatisch – jede Regel muss von dir bestätigt werden."; color: "#89979b"; font.pixelSize: 10; wrapMode: Text.WordWrap }
                         Rectangle { width: parent.width; height: 1; color: "#354450" }
-                        Row { width: parent.width
-                            Text { text: "Wiedergabe beim Diktieren pausieren"; color: "#dce6e6"; font.pixelSize: 13; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
-                            Switch { id: mediaPauseSwitch; anchors.right: parent.right; checked: backend.media_pause_enabled(); onToggled: backend.set_media_pause_enabled(checked) }
+                        Rectangle { width: parent.width; height: 52; radius: 12; color: "#17212a"; border.color: "#3b4d58"
+                            Text { anchors.left: parent.left; anchors.leftMargin: 14; anchors.right: mediaPauseSwitch.left; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; text: "Wiedergabe beim Diktieren pausieren"; color: "#dce6e6"; font.pixelSize: 13; font.bold: true; elide: Text.ElideRight }
+                            Button { id: mediaPauseSwitch; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: 76; height: 30; checkable: true; checked: backend.media_pause_enabled(); text: checked ? "AN" : "AUS"; onToggled: backend.set_media_pause_enabled(checked); background: Rectangle { radius: 15; color: mediaPauseSwitch.checked ? "#238b69" : "#2b3943"; border.color: mediaPauseSwitch.checked ? "#5bd6ad" : "#566a75" } contentItem: Text { text: mediaPauseSwitch.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; font.bold: true } }
                         }
                         Text { width: parent.width; text: "Pausiert Musik oder Videos beim Start der Aufnahme und setzt dieselbe Wiedergabe beim Stoppen fort. Funktioniert mit Apps, die die Windows-Mediensteuerung unterstützen, z. B. Spotify oder Browser-Tabs."; color: "#89979b"; font.pixelSize: 10; wrapMode: Text.WordWrap }
                         Rectangle { width: parent.width; height: 1; color: "#354450" }
