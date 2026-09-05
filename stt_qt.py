@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 import json
 import re
@@ -32,6 +34,65 @@ ROOT = Path(__file__).parent.resolve()
 GROQ_CHUNK_SECONDS = 180
 # Deutlich unter dem 25-MB-Upload-Limit, damit Multipart-Overhead nicht stört.
 GROQ_CHUNK_MAX_BYTES = 20 * 1024 * 1024
+
+
+class MediaPlaybackController:
+    """Pausiert nur Medien, die beim Aufnahmestart tatsächlich liefen."""
+
+    def __init__(self):
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stt-media")
+        self._paused_source_id = None
+
+    def pause(self):
+        self._executor.submit(self._pause_current_session)
+
+    def resume(self):
+        self._executor.submit(self._resume_our_session)
+
+    @staticmethod
+    async def _manager():
+        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager
+        return await GlobalSystemMediaTransportControlsSessionManager.request_async()
+
+    def _pause_current_session(self):
+        async def pause():
+            from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionPlaybackStatus
+            manager = await self._manager()
+            session = manager.get_current_session()
+            if not session or session.get_playback_info().playback_status != GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING:
+                return None
+            if await session.try_pause_async():
+                return session.source_app_user_model_id
+            return None
+
+        try:
+            self._paused_source_id = asyncio.run(pause())
+        except Exception:
+            # Eine nicht steuerbare Webseite/App darf die Aufnahme nie stören.
+            self._paused_source_id = None
+
+    def _resume_our_session(self):
+        source_id, self._paused_source_id = self._paused_source_id, None
+        if not source_id:
+            return
+
+        async def resume():
+            from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionPlaybackStatus
+            manager = await self._manager()
+            session = next((item for item in manager.get_sessions() if item.source_app_user_model_id == source_id), None)
+            if session and session.get_playback_info().playback_status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PAUSED:
+                await session.try_play_async()
+
+        try:
+            asyncio.run(resume())
+        except Exception:
+            pass
+
+    def close(self):
+        self.resume()
+        # Die eventuell noch wartende Wiederaufnahme darf beim Schließen nicht
+        # verworfen werden, sonst bliebe die Musik nach einem Diktat pausiert.
+        self._executor.shutdown(wait=False)
 
 
 class StatusOrb(QWidget):
@@ -123,6 +184,7 @@ class Backend(QObject):
         self.settings = read_config()
         self.recorder = Recorder()
         self.ducker = AudioDucker()
+        self.media = MediaPlaybackController()
         self.model = None
         self.model_name = None
         self.recording = False
@@ -227,6 +289,7 @@ class Backend(QObject):
             self.recording = False
             self._microphone_watch_token += 1
             self.ducker.restore()
+            self.media.resume()
             self.recordingChanged.emit(False)
             self.modeChanged.emit("working")
             self.stateChanged.emit("Text wird verarbeitet …")
@@ -236,6 +299,8 @@ class Backend(QObject):
             DesktopApp.clear_clipboard()
             self.recorder.start()
             self.ducker.apply(self.settings.get("audio_duck", "Aus"))
+            if self.settings.get("pause_media", False):
+                self.media.pause()
             self.recording = True
             self._microphone_watch_token += 1
             watch_token = self._microphone_watch_token
@@ -244,6 +309,7 @@ class Backend(QObject):
             self.stateChanged.emit("Aufnahme läuft")
             threading.Thread(target=self._watch_microphone_signal, args=(watch_token,), daemon=True).start()
         except Exception as error:
+            self.media.resume()
             self.stateChanged.emit(f"Mikrofonfehler: {error}")
             self.modeChanged.emit("error")
 
@@ -256,6 +322,7 @@ class Backend(QObject):
             self.recording = False
             self._microphone_watch_token += 1
             self.ducker.restore()
+            self.media.resume()
             audio_file = self.recorder.stop_to_file()
             audio_name = DesktopApp.archive_audio(audio_file)
             self.settings.setdefault("history", []).insert(0, {
@@ -573,6 +640,15 @@ class Backend(QObject):
         self.settings["learning_enabled"] = enabled
         self._save()
 
+    @Slot(result=bool)
+    def media_pause_enabled(self): return self.settings.get("pause_media", False)
+
+    @Slot(bool)
+    def set_media_pause_enabled(self, enabled):
+        self.settings["pause_media"] = enabled
+        self._save()
+        self.stateChanged.emit("Medienpause aktiviert" if enabled else "Medienpause deaktiviert")
+
     @Slot(result=str)
     def current_source(self): return self.settings.get("transcription_source", "Groq (schnell & genau)")
 
@@ -694,6 +770,8 @@ class Backend(QObject):
     @Slot()
     def quit(self):
         self._active = False
+        self.ducker.restore()
+        self.media.close()
         try: self._instance_socket.close()
         except Exception: pass
         if self.orb: self.orb.close()

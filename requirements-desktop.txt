@@ -2,6 +2,9 @@ openai-whisper
 sounddevice
 numpy
 winrt-Windows.ApplicationModel.DataTransfer
+winrt-Windows.Media.Control
+winrt-Windows.Foundation
+winrt-Windows.Foundation.Collections
 pycaw
 uiautomation
 customtkinter

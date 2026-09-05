@@ -335,6 +335,12 @@ ApplicationWindow {
                         }
                         Text { width: parent.width; text: "Nach einem Diktat prüft die App höchstens 90 Sekunden lang Änderungen im aktiven Textfeld. Sie speichert nichts automatisch – jede Regel muss von dir bestätigt werden."; color: "#89979b"; font.pixelSize: 10; wrapMode: Text.WordWrap }
                         Rectangle { width: parent.width; height: 1; color: "#354450" }
+                        Row { width: parent.width
+                            Text { text: "Wiedergabe beim Diktieren pausieren"; color: "#dce6e6"; font.pixelSize: 13; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+                            Switch { id: mediaPauseSwitch; anchors.right: parent.right; checked: backend.media_pause_enabled(); onToggled: backend.set_media_pause_enabled(checked) }
+                        }
+                        Text { width: parent.width; text: "Pausiert Musik oder Videos beim Start der Aufnahme und setzt dieselbe Wiedergabe beim Stoppen fort. Funktioniert mit Apps, die die Windows-Mediensteuerung unterstützen, z. B. Spotify oder Browser-Tabs."; color: "#89979b"; font.pixelSize: 10; wrapMode: Text.WordWrap }
+                        Rectangle { width: parent.width; height: 1; color: "#354450" }
                         Text { text: "App-Updates"; color: "#dce6e6"; font.pixelSize: 13; font.bold: true }
                         Text { width: parent.width; text: window.updateStatus.message || "Update-Status wird geprüft …"; color: window.updateStatus.state === "available" ? "#9dc4ff" : window.updateStatus.state === "local_newer" ? "#f0c77a" : "#89979b"; font.pixelSize: 10; wrapMode: Text.WordWrap }
                         Row { spacing: 8
