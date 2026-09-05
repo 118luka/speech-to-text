@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import wave
 from ctypes import wintypes
 from pathlib import Path
@@ -26,7 +27,7 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QWidget
 
-from stt import APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, read_config
+from stt import APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
 from update_manager import UpdateManager
 
 
@@ -526,40 +527,113 @@ class Backend(QObject):
 
     @staticmethod
     def _focused_text():
-        """Liest ausschließlich den Inhalt des aktuell aktiven, zugänglichen Textfelds."""
+        """Liest ausschließlich Text aus dem aktuell fokussierten Eingabefeld.
+
+        Browser-Editoren bieten oft ein leeres ValuePattern und den echten
+        Inhalt nur über TextPattern an. Beide Wege werden deshalb geprüft.
+        """
         import uiautomation as auto
         control = auto.GetFocusedControl()
         value_pattern = control.GetPattern(auto.PatternId.ValuePattern)
         if value_pattern:
-            return value_pattern.Value
+            value = value_pattern.Value
+            if isinstance(value, str) and value.strip():
+                return value
         text_pattern = control.GetPattern(auto.PatternId.TextPattern)
         if text_pattern:
-            return text_pattern.DocumentRange.GetText(-1)
+            value = text_pattern.DocumentRange.GetText(-1)
+            if isinstance(value, str) and value.strip():
+                return value
         return None
 
     @staticmethod
-    def _find_correction(before, after, transcript):
-        start = before.find(transcript)
-        if start < 0:
+    def _transcript_span(text, transcript):
+        """Findet den Diktatbereich auch bei abweichenden Leerzeichen/Zeilen."""
+        if not text or not transcript:
             return None
-        end = start + len(transcript)
+
+        def normalized_with_positions(value):
+            characters, positions, previous_space = [], [], False
+            for position, character in enumerate(value):
+                normalized = unicodedata.normalize("NFKC", character)
+                for item in normalized:
+                    item = " " if item.isspace() else item
+                    if item == " " and previous_space:
+                        continue
+                    # casefold kann ein Zeichen erweitern (ß -> ss). Jeder
+                    # daraus entstehende Buchstabe behält seine Ursprungsstelle.
+                    for folded in item.casefold():
+                        characters.append(folded)
+                        positions.append(position)
+                    previous_space = item == " "
+            while characters and characters[0] == " ":
+                characters.pop(0); positions.pop(0)
+            while characters and characters[-1] == " ":
+                characters.pop(); positions.pop()
+            return "".join(characters), positions
+
+        normalized_text, positions = normalized_with_positions(text)
+        normalized_transcript, _unused = normalized_with_positions(transcript)
+        start = normalized_text.find(normalized_transcript)
+        if start < 0 or not positions:
+            return None
+        end = start + len(normalized_transcript) - 1
+        if end >= len(positions):
+            return None
+        return positions[start], positions[end] + 1
+
+    @staticmethod
+    def _word_span(text, start, end):
+        """Erweitert eine Buchstabenänderung auf das ganze betroffene Wort."""
+        def part_of_word(character):
+            return character.isalnum() or character in "_-'"
+
+        while start > 0 and part_of_word(text[start - 1]):
+            start -= 1
+        while end < len(text) and part_of_word(text[end]):
+            end += 1
+        return start, end
+
+    @staticmethod
+    def _find_correction(before, after, transcript):
+        span = Backend._transcript_span(before, transcript)
+        if not span:
+            return None
+        start, end = span
         matcher = SequenceMatcher(None, before, after, autojunk=False)
         for tag, before_start, before_end, after_start, after_end in matcher.get_opcodes():
-            if tag != "replace" or before_end <= start or before_start >= end:
+            if tag not in {"replace", "delete", "insert"}:
                 continue
-            old = before[before_start:before_end].strip(" \t\r\n.,;:!?\"'“”")
-            new = after[after_start:after_end].strip(" \t\r\n.,;:!?\"'“”")
-            if old and new and len(old) <= 50 and len(new) <= 50:
+            # Bei Einfügungen gibt es keinen alten Zeichenbereich. Die
+            # Einfügeposition muss dann innerhalb des Diktats liegen.
+            overlaps = before_start < end and before_end > start
+            insertion_inside = tag == "insert" and start <= before_start <= end
+            if not overlaps and not insertion_inside:
+                continue
+            before_word_start, before_word_end = Backend._word_span(before, before_start, before_end)
+            after_word_start, after_word_end = Backend._word_span(after, after_start, after_end)
+            old = before[before_word_start:before_word_end].strip(" \t\r\n.,;:!?\"'“”")
+            new = after[after_word_start:after_word_end].strip(" \t\r\n.,;:!?\"'“”")
+            if old and new and old.casefold() != new.casefold() and len(old) <= 50 and len(new) <= 50:
                 return old, new
         return None
 
     def _watch_for_correction(self, transcript, token):
         """Beobachtet nach dem Einfügen höchstens 90 Sekunden lang das aktive Textfeld."""
         try:
-            time.sleep(.7)
-            baseline = self._focused_text()
-            if not baseline or transcript not in baseline:
+            # Der Einfügevorgang und Browser-Renderer können noch kurz laufen.
+            # Wir versuchen deshalb mehrere kurze, ressourcenschonende Reads.
+            baseline = None
+            for _attempt in range(8):
+                time.sleep(.35)
+                candidate = self._focused_text()
+                if candidate and self._transcript_span(candidate, transcript):
+                    baseline = candidate
+                    break
+            if not baseline:
+                logger.info("Lernmodus: eingefügtes Diktat im aktiven Textfeld nicht lesbar")
                 return
+            logger.info("Lernmodus: beobachte Textfeld für Korrekturen")
             changed, changed_at = None, 0.0
             deadline = time.time() + 90
             while token == self.correction_token and time.time() < deadline:
@@ -573,11 +647,14 @@ class Backend(QObject):
                 if time.time() - changed_at >= 1.2:
                     correction = self._find_correction(baseline, current, transcript)
                     if correction:
+                        logger.info("Lernmodus: Korrekturvorschlag erkannt")
                         self.requestSuggestion.emit(*correction)
+                    else:
+                        logger.info("Lernmodus: Änderung außerhalb des Diktats oder nicht als Wortkorrektur erkennbar")
                     return
         except Exception:
             # Manche Programme geben den Text bewusst nicht an Windows weiter.
-            # Das ist kein Fehler für die Diktierfunktion selbst.
+            logger.exception("Lernmodus: Textfeld konnte nicht gelesen werden")
             return
 
     def start_correction_watch(self, transcript):

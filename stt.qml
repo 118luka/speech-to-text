@@ -51,7 +51,13 @@ ApplicationWindow {
         function onStateChanged(value) { status.text = value; window.onboardingMessage = value }
         function onHistoryChanged() { window.historyRows = backend.history() }
         function onRulesChanged() { window.ruleRows = backend.rules() }
-        function onCorrectionSuggestionChanged() { window.correctionSuggestion = backend.correction_suggestion() }
+        function onCorrectionSuggestionChanged() {
+            window.correctionSuggestion = backend.correction_suggestion()
+            // Der Fokus bleibt beim bearbeiteten Fremdprogramm. Beim nächsten
+            // Öffnen der App steht aber sofort das Wörterbuch bereit.
+            if (window.correctionSuggestion.spoken !== undefined)
+                window.page = "dictionary"
+        }
         function onRetryStateChanged() { window.retryingHistoryIndex = backend.retrying_history_index() }
         function onUpdateStatusChanged() { window.updateStatus = backend.update_status() }
     }
