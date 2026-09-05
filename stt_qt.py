@@ -650,6 +650,17 @@ class Backend(QObject):
         self.stateChanged.emit("Medienpause aktiviert" if enabled else "Medienpause deaktiviert")
 
     @Slot(result=str)
+    def audio_duck_mode(self): return self.settings.get("audio_duck", "Aus")
+
+    @Slot(str)
+    def set_audio_duck_mode(self, mode):
+        allowed = {"Aus", "Leiser – 30 %", "Leiser – 20 %", "Stumm"}
+        if mode in allowed:
+            self.settings["audio_duck"] = mode
+            self._save()
+            self.stateChanged.emit("Audio während Aufnahme: " + mode)
+
+    @Slot(result=str)
     def current_source(self): return self.settings.get("transcription_source", "Groq (schnell & genau)")
 
     @Slot(result=str)

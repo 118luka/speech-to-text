@@ -329,6 +329,17 @@ ApplicationWindow {
                         Button { id: saveButton; text: "Speichern"; width: parent.width; onClicked: backend.save_settings(source.currentText, apiKey.text); background: Rectangle { radius: 12; color: "#3866e8" } contentItem: Text { text: saveButton.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.bold: true } }
                         Text { text: "Der Schlüssel bleibt nur auf diesem PC."; color: "#89979b"; font.pixelSize: 10 }
                         Rectangle { width: parent.width; height: 1; color: "#354450" }
+                        Text { text: "Audio während der Aufnahme"; color: "#dce6e6"; font.pixelSize: 13; font.bold: true }
+                        ComboBox {
+                            id: audioDuckMode; width: parent.width
+                            model: ["Aus", "Leiser – 30 %", "Leiser – 20 %", "Stumm"]
+                            currentIndex: Math.max(0, model.indexOf(backend.audio_duck_mode()))
+                            onActivated: backend.set_audio_duck_mode(currentText)
+                            background: Rectangle { radius: 12; color: "#131c24"; border.color: "#3b4d58" }
+                            contentItem: Text { leftPadding: 14; text: audioDuckMode.displayText; color: "#eaf0ef"; verticalAlignment: Text.AlignVCenter }
+                        }
+                        Text { width: parent.width; text: "Aus lässt die Lautstärke unverändert. „Leiser“ senkt die aktuelle Windows-Lautstärke nur während des Diktats; danach wird exakt der vorherige Wert wiederhergestellt."; color: "#89979b"; font.pixelSize: 10; wrapMode: Text.WordWrap }
+                        Rectangle { width: parent.width; height: 1; color: "#354450" }
                         Row { width: parent.width
                             Text { text: "Aus Korrekturen lernen"; color: "#dce6e6"; font.pixelSize: 13; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
                             Switch { id: learningSwitch; anchors.right: parent.right; checked: backend.learning_enabled(); onToggled: backend.set_learning_enabled(checked) }
