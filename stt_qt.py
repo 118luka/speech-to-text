@@ -25,7 +25,7 @@ from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget
 
 from stt import APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
 from update_manager import UpdateManager
@@ -199,6 +199,11 @@ class Backend(QObject):
         self._window_positioned = False
         self.window = None
         self.orb = None
+        # Windows zeigt Benachrichtigungen für klassische Desktop-Apps über
+        # das System-Tray an. Das Icon entspricht bewusst dem App-Icon und
+        # bleibt klein im ausgeblendeten Tray-Bereich, während der Punkt unten
+        # rechts weiterhin die eigentliche Schnellsteuerung ist.
+        self.tray = None
         self.requestToggle.connect(self.toggle)
         self.requestCancel.connect(self.cancel)
         self.requestShow.connect(self.show_main)
@@ -670,10 +675,25 @@ class Backend(QObject):
     def _set_suggestion(self, spoken, written):
         if spoken.lower() == written.lower() or spoken in self.settings.get("replacements", {}):
             return
+        if self.suggestion == {"spoken": spoken, "written": written}:
+            return
         self.suggestion = {"spoken": spoken, "written": written}
         self.correctionSuggestionChanged.emit()
         self.stateChanged.emit("Korrekturvorschlag im Wörterbuch bereit")
         self.modeChanged.emit("suggestion")
+        self._notify_dictionary_suggestion()
+
+    def _notify_dictionary_suggestion(self):
+        """Zeigt eine datensparsame Windows-Benachrichtigung zum Vorschlag."""
+        if not self.tray or not QSystemTrayIcon.supportsMessages():
+            return
+        self.tray.showMessage(
+            "Speech to Text",
+            "Neuer Korrekturvorschlag im Wörterbuch verfügbar. "
+            "Öffne die App, um ihn zu übernehmen oder zu verwerfen.",
+            QSystemTrayIcon.MessageIcon.Information,
+            8000,
+        )
 
     def _save(self):
         CONFIG.write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -863,6 +883,7 @@ class Backend(QObject):
         try: self._instance_socket.close()
         except Exception: pass
         if self.orb: self.orb.close()
+        if self.tray: self.tray.hide()
         self.app.quit()
 
 
@@ -881,6 +902,12 @@ def main():
     if not engine.rootObjects(): return 1
     backend.window = engine.rootObjects()[0]
     backend.orb = StatusOrb(backend)
+    # QSystemTrayIcon ist der Windows-kompatible Kanal für Toast-/Balloon-
+    # Benachrichtigungen. Ohne ein sichtbares Tray-Icon werden diese von
+    # Windows für klassische Desktop-Anwendungen häufig unterdrückt.
+    backend.tray = QSystemTrayIcon(app.windowIcon(), app)
+    backend.tray.setToolTip("Speech to Text")
+    backend.tray.show()
     backend._fit_window_on_screen(force_center=True)
     QTimer.singleShot(120, backend.hide_main)
     return app.exec()
