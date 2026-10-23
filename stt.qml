@@ -15,6 +15,8 @@ ApplicationWindow {
     property bool recording: false
     property bool wideLayout: window.visibility === Window.Maximized
     property var historyRows: backend.history()
+    property bool historyHasMore: backend.history_has_more()
+    property int hiddenHistoryCount: backend.hidden_history_count()
     property var ruleRows: backend.rules()
     property var correctionSuggestion: backend.correction_suggestion()
     property int retryingHistoryIndex: backend.retrying_history_index()
@@ -49,7 +51,11 @@ ApplicationWindow {
         function onRecordingChanged(active) { window.recording = active }
         function onTranscriptChanged(text) { transcript.text = text }
         function onStateChanged(value) { status.text = value; window.onboardingMessage = value }
-        function onHistoryChanged() { window.historyRows = backend.history() }
+        function onHistoryChanged() {
+            window.historyRows = backend.history()
+            window.historyHasMore = backend.history_has_more()
+            window.hiddenHistoryCount = backend.hidden_history_count()
+        }
         function onRulesChanged() { window.ruleRows = backend.rules() }
         function onCorrectionSuggestionChanged() {
             window.correctionSuggestion = backend.correction_suggestion()
@@ -300,6 +306,23 @@ ApplicationWindow {
                                 BusyIndicator { running: parent.visible; width: 28; height: 28 }
                                 Text { text: "Wird erneut versucht …"; color: "#a9c5ff"; font.pixelSize: 10; anchors.verticalCenter: parent.verticalCenter }
                             }
+                        }
+                    }
+                    Button {
+                        id: loadMoreHistoryButton
+                        visible: window.page === "history" && window.historyHasMore
+                        width: parent.width; height: 40
+                        text: "Weitere " + Math.min(10, window.hiddenHistoryCount) + " laden (" + window.hiddenHistoryCount + " ältere)"
+                        onClicked: backend.load_more_history()
+                        background: Rectangle {
+                            radius: 12
+                            color: loadMoreHistoryButton.hovered ? "#294451" : "#203541"
+                            border.color: "#527986"
+                        }
+                        contentItem: Text {
+                            text: loadMoreHistoryButton.text; color: "#d7eef1"
+                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            font.pixelSize: 11; font.bold: true
                         }
                     }
                     Column { visible: window.page === "dictionary"; width: parent.width; spacing: 10

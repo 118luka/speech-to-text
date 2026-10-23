@@ -42,6 +42,22 @@ class CorrectionLearningTests(unittest.TestCase):
         after = "Neuer Titel: Notiz\nAsai ist fertig."
         self.assertIsNone(Backend._find_correction(before, after, "Asai ist fertig."))
 
+    def test_history_is_paginated_in_tens(self):
+        emitted = []
+        backend = SimpleNamespace(
+            settings={"history": [{"text": str(index)} for index in range(23)]},
+            _history_visible_count=10,
+            historyChanged=SimpleNamespace(emit=lambda: emitted.append(True)),
+        )
+        self.assertEqual(len(Backend.history(backend)), 10)
+        self.assertTrue(Backend.history_has_more(backend))
+        self.assertEqual(Backend.hidden_history_count(backend), 13)
+
+        Backend.load_more_history(backend)
+        self.assertEqual(len(Backend.history(backend)), 20)
+        self.assertEqual(Backend.hidden_history_count(backend), 3)
+        self.assertEqual(emitted, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

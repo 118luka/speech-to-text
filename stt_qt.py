@@ -35,6 +35,7 @@ ROOT = Path(__file__).parent.resolve()
 GROQ_CHUNK_SECONDS = 180
 # Deutlich unter dem 25-MB-Upload-Limit, damit Multipart-Overhead nicht stört.
 GROQ_CHUNK_MAX_BYTES = 20 * 1024 * 1024
+HISTORY_PAGE_SIZE = 10
 
 
 class MediaPlaybackController:
@@ -191,6 +192,10 @@ class Backend(QObject):
         self.recording = False
         self.correction_token = 0
         self.suggestion = None
+        # Lange Transkripte sind für QML deutlich teurer als das Einlesen der
+        # Einstellungsdatei. Deshalb geben wir beim Start nur eine kleine,
+        # aktuelle Seite an die UI und erweitern sie ausschließlich auf Klick.
+        self._history_visible_count = HISTORY_PAGE_SIZE
         self._retrying_history_index = -1
         self._microphone_test_active = False
         self._microphone_watch_token = 0
@@ -699,7 +704,25 @@ class Backend(QObject):
         CONFIG.write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
 
     @Slot(result="QVariantList")
-    def history(self): return self.settings.get("history", [])
+    def history(self):
+        return self.settings.get("history", [])[:self._history_visible_count]
+
+    @Slot(result=bool)
+    def history_has_more(self):
+        return len(self.settings.get("history", [])) > self._history_visible_count
+
+    @Slot(result=int)
+    def hidden_history_count(self):
+        return max(0, len(self.settings.get("history", [])) - self._history_visible_count)
+
+    @Slot()
+    def load_more_history(self):
+        """Lädt die nächste kleine Verlaufsseite erst auf ausdrücklichen Klick."""
+        total = len(self.settings.get("history", []))
+        if self._history_visible_count >= total:
+            return
+        self._history_visible_count = min(total, self._history_visible_count + HISTORY_PAGE_SIZE)
+        self.historyChanged.emit()
 
     @Slot(result="QVariantList")
     def rules(self): return [{"spoken": key, "written": value} for key, value in self.settings.get("replacements", {}).items()]
