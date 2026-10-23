@@ -272,7 +272,39 @@ ApplicationWindow {
             Rectangle { anchors.fill: parent; radius: window.wideLayout ? 0 : 42; color: "#202a33" }
             Text { anchors.top: parent.top; anchors.topMargin: 50; anchors.horizontalCenter: parent.horizontalCenter; text: window.page === "history" ? "Verlauf" : window.page === "dictionary" ? "Wörterbuch" : "Einstellungen"; color: "#f2f4f2"; font.pixelSize: 25; font.bold: true; font.family: "Segoe UI" }
             IconRoundButton { id: backButton; anchors.left: parent.left; anchors.leftMargin: 28; anchors.top: parent.top; anchors.topMargin: 41; iconSource: "icons/chevron-left.svg"; width: 34; height: 34; onClicked: window.page = "home"; background: Rectangle { color: "transparent" } }
-            Flickable { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.margins: 32; anchors.topMargin: 105; contentWidth: width; contentHeight: Math.max(height, pageContent.implicitHeight + 20); clip: true
+            Flickable {
+                id: pageScroller
+                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                anchors.margins: 32; anchors.topMargin: 105
+                contentWidth: width; contentHeight: Math.max(height, pageContent.implicitHeight + 20)
+                clip: true; interactive: true
+                boundsBehavior: Flickable.StopAtBounds
+                maximumFlickVelocity: 3800
+                flickDeceleration: 2200
+
+                // Das Standard-Mausrad von Flickable bewegt sich bei langen
+                // Transkripten zu wenig. Ein Raster entspricht ungefähr einer
+                // Karte und macht den Verlauf mit wenigen Drehungen erreichbar.
+                WheelHandler {
+                    onWheel: function(event) {
+                        var delta = event.pixelDelta.y !== 0
+                            ? event.pixelDelta.y * 2.2
+                            : event.angleDelta.y * 1.15
+                        var maximum = Math.max(0, pageScroller.contentHeight - pageScroller.height)
+                        pageScroller.contentY = Math.max(0, Math.min(maximum, pageScroller.contentY - delta))
+                        event.accepted = true
+                    }
+                }
+
+                ScrollBar.vertical: ScrollBar {
+                    policy: ScrollBar.AsNeeded
+                    width: 9
+                    contentItem: Rectangle {
+                        radius: width / 2
+                        color: parent.pressed ? "#77c6d5" : parent.hovered ? "#5b9dad" : "#466f7a"
+                    }
+                    background: Rectangle { color: "transparent" }
+                }
                 Column { id: pageContent; width: parent.width; spacing: 14
                     Repeater { model: window.page === "history" ? window.historyRows : []
                         Rectangle { width: pageContent.width; height: Math.max(198, historyText.implicitHeight + 154); radius: 16; color: "#17212a"; border.color: modelData.status === "fehlgeschlagen" ? "#ba5967" : "#354450"
