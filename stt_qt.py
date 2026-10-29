@@ -107,11 +107,28 @@ class StatusOrb(QWidget):
         self._visual_timer.setInterval(55)
         self._visual_timer.timeout.connect(self.update)
         self.setFixedSize(58, 58)
-        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        # Ein Tool-Fenster kann Windows beim Wechsel zu einer anderen App
+        # ausblenden. Ein eigenständiges, nicht aktivierendes Fenster bleibt
+        # sichtbar, ohne beim Einblenden den Eingabefokus zu übernehmen.
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
         screen = QApplication.primaryScreen().availableGeometry()
         self.move(screen.right() - 78, screen.bottom() - 84)
         backend.modeChanged.connect(self.set_mode)
+        self._topmost_timer = QTimer(self)
+        self._topmost_timer.setInterval(2000)
+        self._topmost_timer.timeout.connect(self._keep_on_top)
+        self._topmost_timer.start()
+
+    def _keep_on_top(self):
+        if not self.isVisible():
+            self.show()
+        # Andere Always-on-top-Fenster können den Punkt überdecken. Ohne
+        # Aktivierung erneut an die Spitze der Topmost-Gruppe setzen.
+        user32 = ctypes.windll.user32
+        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        user32.SetWindowPos(self.winId().__int__(), wintypes.HWND(-1), 0, 0, 0, 0, 0x0013)
 
     def set_mode(self, mode: str):
         self.mode = mode
@@ -905,7 +922,9 @@ class Backend(QObject):
         self.media.close()
         try: self._instance_socket.close()
         except Exception: pass
-        if self.orb: self.orb.close()
+        if self.orb:
+            self.orb._topmost_timer.stop()
+            self.orb.close()
         if self.tray: self.tray.hide()
         self.app.quit()
 
