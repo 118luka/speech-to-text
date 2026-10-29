@@ -1216,8 +1216,16 @@ class DesktopApp:
         options = ClipboardContentOptions()
         options.is_allowed_in_history = False
         options.is_roamable = False
-        Clipboard.set_content_with_options(package, options)
-        Clipboard.flush()
+        for attempt in range(15):
+            try:
+                if not Clipboard.set_content_with_options(package, options):
+                    raise RuntimeError("Zwischenablage konnte nicht geöffnet werden")
+                Clipboard.flush()
+                break
+            except Exception:
+                if attempt == 14:
+                    raise
+                time.sleep(.1)
         logger.info("Text in Zwischenablage gespeichert, ohne Win+V-Historie")
 
     def finish(self, output):

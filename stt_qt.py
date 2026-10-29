@@ -25,7 +25,7 @@ from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout
 
 from stt import APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
 from update_manager import UpdateManager
@@ -120,6 +120,32 @@ class StatusOrb(QWidget):
         self._topmost_timer.setInterval(2000)
         self._topmost_timer.timeout.connect(self._keep_on_top)
         self._topmost_timer.start()
+        self.error_popup = QWidget(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
+        self.error_popup.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.error_popup.setStyleSheet("QWidget { background: #202a33; color: white; border-radius: 12px; } QPushButton { background: #3866e8; padding: 8px; border-radius: 8px; } QPushButton:hover { background: #547ef2; }")
+        layout = QVBoxLayout(self.error_popup)
+        self.error_label = QLabel("Fehler aufgetreten")
+        self.error_label.setWordWrap(True)
+        layout.addWidget(self.error_label)
+        buttons = QHBoxLayout()
+        self.retry_button = QPushButton("Erneut versuchen")
+        self.retry_button.clicked.connect(backend.retry_last_error)
+        buttons.addWidget(self.retry_button)
+        close_button = QPushButton("Schließen")
+        close_button.clicked.connect(self.error_popup.hide)
+        buttons.addWidget(close_button)
+        layout.addLayout(buttons)
+        self.error_popup.setFixedWidth(300)
+        backend.errorOccurred.connect(self.show_error)
+
+    def show_error(self, message, retryable):
+        self.error_label.setText("Fehler aufgetreten: " + message)
+        self.retry_button.setVisible(retryable)
+        self.error_popup.adjustSize()
+        area = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        self.error_popup.move(max(area.left(), self.x() - self.error_popup.width() - 10), max(area.top(), min(self.y(), area.bottom() - self.error_popup.height())))
+        self.error_popup.show()
+        self.error_popup.raise_()
 
     def _keep_on_top(self):
         if not self.isVisible():
@@ -193,6 +219,7 @@ class Backend(QObject):
     requestCancel = Signal()
     requestShow = Signal()
     requestSuggestion = Signal(str, str)
+    errorOccurred = Signal(str, bool)
     correctionSuggestionChanged = Signal()
     retryStateChanged = Signal()
     updateStatusChanged = Signal()
@@ -209,6 +236,7 @@ class Backend(QObject):
         self.recording = False
         self.correction_token = 0
         self.suggestion = None
+        self._last_error_entry = None
         # Lange Transkripte sind für QML deutlich teurer als das Einlesen der
         # Einstellungsdatei. Deshalb geben wir beim Start nur eine kleine,
         # aktuelle Seite an die UI und erweitern sie ausschließlich auf Klick.
@@ -337,6 +365,8 @@ class Backend(QObject):
             self.stateChanged.emit("Aufnahme läuft")
             threading.Thread(target=self._watch_microphone_signal, args=(watch_token,), daemon=True).start()
         except Exception as error:
+            logger.exception("Aufnahme konnte nicht gestartet werden")
+            self.errorOccurred.emit("Aufnahme konnte nicht gestartet werden.", False)
             self.media.resume()
             self.stateChanged.emit(f"Mikrofonfehler: {error}")
             self.modeChanged.emit("error")
@@ -388,6 +418,7 @@ class Backend(QObject):
 
     def _transcribe(self):
         audio_file = None
+        output = ""
         try:
             audio_file = self.recorder.stop_to_file()
             raw = self._transcribe_audio(audio_file, self.settings.get("transcription_source", "Groq (schnell & genau)"))
@@ -404,12 +435,43 @@ class Backend(QObject):
             self.modeChanged.emit("ready")
             self.start_correction_watch(output)
         except Exception as error:
+            logger.exception("Transkription oder Einfügen fehlgeschlagen")
+            entry = None
             if audio_file and audio_file.exists():
                 audio_name = DesktopApp.archive_audio(audio_file)
-                self.settings.setdefault("history", []).insert(0, {"at": time.time(), "text": "", "audio": audio_name, "duration": self.recorder.duration, "status": "fehlgeschlagen", "error": str(error)})
+                entry = {"at": time.time(), "text": output, "audio": audio_name, "duration": self.recorder.duration, "status": "fehlgeschlagen", "error": str(error)}
+                self.settings.setdefault("history", []).insert(0, entry)
                 self._save(); self.historyChanged.emit()
+            self._last_error_entry = entry
+            self.errorOccurred.emit("Text konnte nicht eingefügt werden." if output else "Transkription fehlgeschlagen.", bool(entry and (output or entry.get("audio"))))
             self.stateChanged.emit(f"Fehler: {error}")
             self.modeChanged.emit("error")
+
+    @Slot()
+    def retry_last_error(self):
+        entry = self._last_error_entry
+        if not entry:
+            return
+        if self.orb:
+            self.orb.error_popup.hide()
+        # Beim Klick auf das Popup liegt der Eingabefokus nicht zuverlässig
+        # im ursprünglichen Textfeld. Daher nur kopieren, nie blind einfügen.
+        if entry.get("text"):
+            try:
+                DesktopApp.copy_only(entry["text"])
+                entry["status"] = "fertig"; entry.pop("error", None)
+                self._save(); self.historyChanged.emit(); self.transcriptChanged.emit(entry["text"])
+                self.stateChanged.emit("Text kopiert – mit Strg+V einfügen")
+                self.modeChanged.emit("ready")
+                self._last_error_entry = None
+            except Exception:
+                logger.exception("Erneutes Kopieren fehlgeschlagen")
+                self.errorOccurred.emit("Zwischenablage weiterhin belegt.", True)
+            return
+        entries = self.settings.get("history", [])
+        index = next ( (i for i, item in enumerate(entries) if item is entry), -1 )
+        if index >= 0:
+            self.retry(index, self.current_source())
 
     def _transcribe_audio(self, audio_file: Path, source: str):
         if source == "Lokal (Whisper)":
@@ -450,9 +512,12 @@ class Backend(QObject):
             self._save(); self.historyChanged.emit(); self.transcriptChanged.emit(output)
             self.stateChanged.emit("Erneute Transkription fertig"); self.modeChanged.emit("ready")
         except Exception as error:
+            logger.exception("Erneute Transkription fehlgeschlagen")
             item = self.settings["history"][history_index]
             item["status"] = "fehlgeschlagen"; item["error"] = str(error)
             self._save(); self.historyChanged.emit()
+            self._last_error_entry = item
+            self.errorOccurred.emit("Erneute Transkription fehlgeschlagen.", True)
             self.stateChanged.emit(f"Erneuter Versuch fehlgeschlagen: {error}"); self.modeChanged.emit("error")
         finally:
             self._retrying_history_index = -1
@@ -924,6 +989,7 @@ class Backend(QObject):
         except Exception: pass
         if self.orb:
             self.orb._topmost_timer.stop()
+            self.orb.error_popup.close()
             self.orb.close()
         if self.tray: self.tray.hide()
         self.app.quit()
