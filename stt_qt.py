@@ -30,7 +30,7 @@ from dictation_cleanup import resolve_self_corrections
 from groq_dictation import GroqClient, GroqParts, GroqUnavailable
 from live_dictation import LiveDictation
 from speech_detection import SAMPLE_RATE, prepare_speech, speech_detector
-from stt import APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
+from stt import APP_ID, APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
 from stt import AUDIO_RETENTION_OPTIONS, DEFAULT_AUDIO_RETENTION_DAYS
 from update_manager import UpdateManager
 
@@ -1364,6 +1364,8 @@ class Backend(QObject):
 
     def attach_window(self, window):
         self.window = window
+        if APP_ICON.exists():
+            window.setIcon(QIcon(str(APP_ICON)))
         window.visibilityChanged.connect(self._sync_orb_visibility)
         window.windowStateChanged.connect(self._sync_orb_visibility)
         window.activeChanged.connect(self._on_window_active_changed)
@@ -1444,6 +1446,12 @@ def main():
     # Der native Windows-Control-Stil legt beim Hover eine helle Fläche über
     # individuell gestaltete QML-Buttons. Basic respektiert unsere Hintergründe.
     QQuickStyle.setStyle("Basic")
+    # Ohne App-ID ordnet Windows das von pythonw gestartete Fenster Python zu.
+    # Eine feste ID gibt dem Qt-Fenster dieselbe Identität wie der Desktop-App.
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except Exception:
+        pass
     app = QApplication(sys.argv)
     if APP_ICON.exists(): app.setWindowIcon(QIcon(str(APP_ICON)))
     backend = Backend(app)
