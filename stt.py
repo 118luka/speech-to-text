@@ -20,7 +20,6 @@ from ctypes import wintypes
 from pathlib import Path
 
 import numpy as np
-import sounddevice as sd
 
 
 ROOT = Path(__file__).parent.resolve()
@@ -28,7 +27,8 @@ CONFIG = ROOT / "desktop_settings.json"
 LOG = ROOT / "stt.log"
 RECORDINGS = ROOT / "recordings"
 CACHE = Path.home() / ".cache" / "whisper"
-MAX_STORED_AUDIO = 10
+DEFAULT_AUDIO_RETENTION_DAYS = 7
+AUDIO_RETENTION_OPTIONS = (1, 7, 28)
 APP_ICON = ROOT / "stt-icon.ico"
 APP_ID = "fonpilot.speechtotext"
 SINGLE_INSTANCE_PORT = 48761
@@ -76,6 +76,7 @@ def read_config():
         "audio_duck": "Aus", "pause_media": False, "learning_enabled": True, "voice_commands": True,
         "onboarding_completed": False,
         "replacements": {"Asai": "Acai"}, "history": [],
+        "audio_retention_days": DEFAULT_AUDIO_RETENTION_DAYS,
     }
     try:
         saved = json.loads(CONFIG.read_text(encoding="utf-8"))
@@ -93,12 +94,50 @@ class Recorder:
         self.level = 0.0
         self.waveform = deque(maxlen=48)
         self.duration = 0.0
+        self._stream_lock = threading.Lock()
+        self._closed = False
+
+    def prepare(self):
+        """Öffnet den ersten Stream, ohne Audio aufzunehmen."""
+        with self._stream_lock:
+            if not self._closed and self.stream is None:
+                self.stream = self._open_stream()
+
+    def _open_stream(self):
+        import sounddevice as sd
+
+        return sd.InputStream(samplerate=16000, channels=1, dtype="float32", callback=self._capture)
 
     def start(self):
-        self.frames = []
-        self.waveform.clear()
-        self.stream = sd.InputStream(samplerate=16000, channels=1, dtype="float32", callback=self._capture)
-        self.stream.start()
+        import sounddevice as sd
+
+        with self._stream_lock:
+            if self._closed:
+                raise RuntimeError("Das Mikrofon wurde bereits geschlossen.")
+            self.frames = []
+            self.level = 0.0
+            self.waveform.clear()
+            prepared = self.stream is not None
+            if not prepared:
+                self.stream = self._open_stream()
+            try:
+                self.stream.start()
+            except sd.PortAudioError:
+                self._close_stream()
+                if not prepared:
+                    raise
+                # Das beim App-Start geöffnete Gerät kann inzwischen getrennt sein.
+                self.stream = self._open_stream()
+                try:
+                    self.stream.start()
+                except sd.PortAudioError:
+                    self._close_stream()
+                    raise
+
+    def _close_stream(self):
+        stream, self.stream = self.stream, None
+        if stream is not None:
+            stream.close()
 
     def _capture(self, data, frames, time_info, status):
         self.frames.append(data.copy())
@@ -108,18 +147,32 @@ class Recorder:
         for part in np.array_split(np.abs(data[:, 0]), 6):
             self.waveform.append(float(np.sqrt(np.mean(np.square(part)))))
 
+    def stop(self):
+        with self._stream_lock:
+            if self.stream is not None:
+                try:
+                    if self.stream.active:
+                        self.stream.stop()
+                finally:
+                    self._close_stream()
+
+    def close(self):
+        with self._stream_lock:
+            self._closed = True
+            self._close_stream()
+
     def stop_to_file(self) -> Path:
-        self.stream.stop()
-        self.stream.close()
-        audio = np.concatenate(self.frames, axis=0) if self.frames else np.empty((0, 1))
-        self.duration = len(audio) / 16000
+        self.stop()
+        frames, self.frames = self.frames, []
+        self.duration = sum(len(frame) for frame in frames) / 16000
         path = ROOT / "last_recording.wav"
-        pcm = (np.clip(audio, -1, 1) * 32767).astype(np.int16)
         with wave.open(str(path), "wb") as output:
             output.setnchannels(1)
             output.setsampwidth(2)
             output.setframerate(16000)
-            output.writeframes(pcm.tobytes())
+            for frame in frames:
+                pcm = (np.clip(frame, -1, 1) * 32767).astype(np.int16)
+                output.writeframesraw(pcm.tobytes())
         return path
 
 
@@ -136,9 +189,10 @@ class AudioDucker:
         if mode == "Aus":
             return
         from pycaw.pycaw import AudioUtilities
-        self.volume = AudioUtilities.GetSpeakers().EndpointVolume
-        self.previous_level = self.volume.GetMasterVolumeLevelScalar()
-        self.previous_mute = bool(self.volume.GetMute())
+        volume = AudioUtilities.GetSpeakers().EndpointVolume
+        previous_level = volume.GetMasterVolumeLevelScalar()
+        previous_mute = bool(volume.GetMute())
+        self.volume, self.previous_level, self.previous_mute = volume, previous_level, previous_mute
         if mode == "Stumm":
             self.volume.SetMute(1, None)
         else:
@@ -1144,26 +1198,34 @@ class DesktopApp:
         return re.sub(r" *\n *", "\n", text).strip()
 
     @staticmethod
-    def archive_audio(path):
+    def archive_audio(path, retention_days=DEFAULT_AUDIO_RETENTION_DAYS):
         try:
             RECORDINGS.mkdir(exist_ok=True)
             name = f"stt-{int(time.time() * 1000)}.wav"
             shutil.copy2(path, RECORDINGS / name)
-            DesktopApp.prune_audio_archive()
+            DesktopApp.prune_audio_archive(retention_days)
             return name
         except Exception:
             logger.exception("Aufnahme konnte nicht für den Verlauf gesichert werden")
             return None
 
     @staticmethod
-    def prune_audio_archive():
-        """Behält nur die zehn neuesten Aufnahmen; der Textverlauf bleibt unberührt."""
-        if not RECORDINGS.exists():
-            return
-        files = sorted(RECORDINGS.glob("stt-*.wav"), key=lambda item: item.stat().st_mtime, reverse=True)
-        for stale in files[MAX_STORED_AUDIO:]:
-            stale.unlink()
-            logger.info("Alte Verlaufaufnahme automatisch entfernt: %s", stale.name)
+    def prune_audio_archive(days=DEFAULT_AUDIO_RETENTION_DAYS):
+        """Löscht abgelaufene App-Aufnahmen einschließlich der letzten Arbeitskopie."""
+        cutoff = time.time() - days * 86_400
+        files = [ROOT / "last_recording.wav"]
+        files.extend(path for path in RECORDINGS.glob("stt-*.wav") if re.fullmatch(r"stt-\d+\.wav", path.name))
+        removed = False
+        for path in files:
+            try:
+                if not path.is_symlink() and path.is_file() and path.stat().st_mtime <= cutoff:
+                    path.unlink()
+                    removed = True
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logger.warning("Abgelaufene Audioaufnahme konnte nicht entfernt werden: %s", path.name)
+        return removed
 
     def play_audio(self, filename):
         if not filename:

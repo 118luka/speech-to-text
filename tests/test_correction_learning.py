@@ -42,21 +42,27 @@ class CorrectionLearningTests(unittest.TestCase):
         after = "Neuer Titel: Notiz\nAsai ist fertig."
         self.assertIsNone(Backend._find_correction(before, after, "Asai ist fertig."))
 
-    def test_history_is_paginated_in_tens(self):
-        emitted = []
-        backend = SimpleNamespace(
-            settings={"history": [{"text": str(index)} for index in range(23)]},
-            _history_visible_count=10,
-            historyChanged=SimpleNamespace(emit=lambda: emitted.append(True)),
-        )
-        self.assertEqual(len(Backend.history(backend)), 10)
-        self.assertTrue(Backend.history_has_more(backend))
-        self.assertEqual(Backend.hidden_history_count(backend), 13)
+    def test_history_appends_older_entries_in_groups_of_three(self):
+        rows = [{"text": f"{'Testordner' if index % 2 == 0 else 'Anderes'} {index}"} for index in range(8)]
+        backend = SimpleNamespace(settings={"history": rows})
+        backend._history_matches = lambda: Backend._history_matches(backend)
+        backend._history_rows = Backend._history_rows
+        indices = lambda page: [entry["historyIndex"] for entry in page]
+        Backend.reset_history(backend)
+        self.assertEqual(indices(Backend.history(backend)), [0, 1, 2])
+        self.assertEqual(Backend.hidden_history_count(backend), 5)
+        self.assertEqual(indices(Backend.load_more_history(backend)), [3, 4, 5])
+        self.assertEqual(indices(Backend.load_more_history(backend)), [6, 7])
+        self.assertEqual(Backend.load_more_history(backend), [])
+        self.assertEqual(Backend.hidden_history_count(backend), 0)
 
-        Backend.load_more_history(backend)
-        self.assertEqual(len(Backend.history(backend)), 20)
-        self.assertEqual(Backend.hidden_history_count(backend), 3)
-        self.assertEqual(emitted, [True])
+        Backend.search_history(backend, "TESTordner")
+        self.assertEqual(indices(Backend.history(backend)), [0, 2, 4])
+        self.assertEqual(indices(Backend.load_more_history(backend)), [6])
+        Backend.search_history(backend, "unbekannt")
+        self.assertEqual(Backend.history(backend), [])
+        Backend.reset_history(backend)
+        self.assertEqual(indices(Backend.history(backend)), [0, 1, 2])
 
 
 if __name__ == "__main__":

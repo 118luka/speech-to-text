@@ -9,9 +9,7 @@ from difflib import SequenceMatcher
 import json
 import re
 import os
-import shutil
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
@@ -21,13 +19,19 @@ import wave
 from ctypes import wintypes
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen
+from PySide6.QtCore import QEasingCurve, QObject, QPoint, QPointF, QRectF, QSettings, QTimer, Qt, QUrl, QVariantAnimation, Signal, Slot
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPen, QWindow
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout
 
+from dictation_cleanup import resolve_self_corrections
+from groq_dictation import GroqClient, GroqParts, GroqUnavailable
+from live_dictation import LiveDictation
+from speech_detection import SAMPLE_RATE, prepare_speech, speech_detector
 from stt import APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
+from stt import AUDIO_RETENTION_OPTIONS, DEFAULT_AUDIO_RETENTION_DAYS
 from update_manager import UpdateManager
 
 
@@ -35,7 +39,35 @@ ROOT = Path(__file__).parent.resolve()
 GROQ_CHUNK_SECONDS = 180
 # Deutlich unter dem 25-MB-Upload-Limit, damit Multipart-Overhead nicht stört.
 GROQ_CHUNK_MAX_BYTES = 20 * 1024 * 1024
-HISTORY_PAGE_SIZE = 10
+HISTORY_PAGE_SIZE = 3
+
+
+class NoSpeechDetected(RuntimeError):
+    pass
+
+
+def _desktop_is_foreground():
+    user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetShellWindow.restype = wintypes.HWND
+    foreground = user32.GetForegroundWindow()
+    desktop = user32.GetShellWindow()
+    if not foreground or not desktop:
+        return False
+    if foreground == desktop:
+        return True
+
+    # Explorer kann die Desktop-Ansicht auch in einem WorkerW hosten.
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    name = ctypes.create_unicode_buffer(32)
+    if not user32.GetClassNameW(foreground, name, len(name)) or name.value != "WorkerW":
+        return False
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    desktop_pid = wintypes.DWORD()
+    foreground_pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(desktop, ctypes.byref(desktop_pid))
+    user32.GetWindowThreadProcessId(foreground, ctypes.byref(foreground_pid))
+    return bool(desktop_pid.value and desktop_pid.value == foreground_pid.value)
 
 
 class MediaPlaybackController:
@@ -97,115 +129,286 @@ class MediaPlaybackController:
         self._executor.shutdown(wait=False)
 
 
-class StatusOrb(QWidget):
-    """Das kleine, runde Audio-Symbol unten rechts."""
-    def __init__(self, backend: "Backend"):
-        super().__init__()
-        self.backend = backend
-        self.mode = "ready"
-        self._visual_timer = QTimer(self)
-        self._visual_timer.setInterval(55)
-        self._visual_timer.timeout.connect(self.update)
-        self.setFixedSize(58, 58)
-        # Ein Tool-Fenster kann Windows beim Wechsel zu einer anderen App
-        # ausblenden. Ein eigenständiges, nicht aktivierendes Fenster bleibt
-        # sichtbar, ohne beim Einblenden den Eingabefokus zu übernehmen.
-        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
+class WidgetBubble(QWidget):
+    """Kompakter Hinweis über dem Widget mit Platz für eine optionale Aktion."""
+
+    def __init__(self):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        screen = QApplication.primaryScreen().availableGeometry()
-        self.move(screen.right() - 78, screen.bottom() - 84)
+        self.setMaximumWidth(248)
+        self.tail_x = 24
+        self.above = True
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        top = 1 if self.above else 7
+        box = QRectF(1, top, self.width() - 2, self.height() - 8)
+        bottom = box.bottom()
+        tip_y = bottom + 6 if self.above else top - 6
+        edge_y = bottom - 2 if self.above else top + 2
+        tail = QPainterPath(QPointF(self.tail_x - 6, edge_y))
+        tail.lineTo(self.tail_x, tip_y)
+        tail.lineTo(self.tail_x + 6, edge_y)
+        tail.closeSubpath()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#272121"))
+        painter.drawPath(tail)
+        painter.drawRoundedRect(box, 14, 14)
+
+
+class StatusOrb(QWidget):
+    """Nicht aktivierende Werkzeugpalette, sichtbar bei minimierter App."""
+
+    HOLD_MS = 320
+    POSITION_KEY = "widget/position"
+
+    def __init__(self, backend: "Backend"):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
+        self.backend = backend
+        self.mode = backend.mode
+        self._icon_angle = 0
+        self._icons = {
+            "ready": QSvgRenderer(str(ROOT / "icons/audio-lines.svg"), self),
+            "working": QSvgRenderer(str(ROOT / "icons/loader-circle.svg"), self),
+            "error": QSvgRenderer(str(ROOT / "icons/triangle-alert.svg"), self),
+            "microphone_warning": QSvgRenderer(str(ROOT / "icons/triangle-alert.svg"), self),
+            "suggestion": QSvgRenderer(str(ROOT / "icons/book-open.svg"), self),
+        }
+        self._visual_timer = QTimer(self, interval=50)
+        self._visual_timer.timeout.connect(self._animate)
+        self._hold_timer = QTimer(self, singleShot=True, interval=self.HOLD_MS)
+        self._hold_timer.timeout.connect(self._begin_drag)
+        self._placement = QSettings("Speech to Text", "Speech to Text")
+        self._press_position = None
+        self._press_origin = QPoint()
+        self._press_moved = False
+        self._dragging = False
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName("Speech to Text maximieren")
+        self.setToolTip("Klicken zum Öffnen · Gedrückt halten und ziehen zum Verschieben")
         backend.modeChanged.connect(self.set_mode)
-        self._topmost_timer = QTimer(self)
-        self._topmost_timer.setInterval(2000)
-        self._topmost_timer.timeout.connect(self._keep_on_top)
-        self._topmost_timer.start()
-        self.error_popup = QWidget(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
-        self.error_popup.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.error_popup.setStyleSheet("QWidget { background: #202a33; color: white; border-radius: 12px; } QPushButton { background: #3866e8; padding: 8px; border-radius: 8px; } QPushButton:hover { background: #547ef2; }")
-        layout = QVBoxLayout(self.error_popup)
-        self.error_label = QLabel("Fehler aufgetreten")
+        self.error_popup = WidgetBubble()
+        self._bubble_is_retry = False
+        self._bubble_slide = QVariantAnimation(self, startValue=5, endValue=0, duration=170)
+        self._bubble_slide.setEasingCurve(QEasingCurve.OutCubic)
+        self._bubble_slide.valueChanged.connect(self._animate_bubble)
+
+        self.error_label = QLabel()
+        self.error_label.setTextFormat(Qt.PlainText)
         self.error_label.setWordWrap(True)
-        layout.addWidget(self.error_label)
-        buttons = QHBoxLayout()
+        self.error_label.setMaximumWidth(184)
+        self.error_label.setStyleSheet("color: #ffafb2; font-size: 13px; font-weight: 600;")
+        self.close_notice = QPushButton("×")
+        self.close_notice.setAccessibleName("Meldung schließen")
+        self.close_notice.setFixedSize(20, 20)
+        self.close_notice.clicked.connect(self.error_popup.hide)
         self.retry_button = QPushButton("Erneut versuchen")
         self.retry_button.clicked.connect(backend.retry_last_error)
-        buttons.addWidget(self.retry_button)
-        close_button = QPushButton("Schließen")
-        close_button.clicked.connect(self.error_popup.hide)
-        buttons.addWidget(close_button)
-        layout.addLayout(buttons)
-        self.error_popup.setFixedWidth(300)
+        self.error_popup.setStyleSheet(
+            "QPushButton { color: #f5eaea; border: 0; border-radius: 8px; padding: 3px 4px; background: transparent; }"
+            "QPushButton:hover { background: #4a3838; }"
+        )
+        self._bubble_layout = QVBoxLayout(self.error_popup)
+        self._bubble_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetFixedSize)
+        self._bubble_layout.setContentsMargins(12, 12, 9, 12)
+        self._bubble_layout.setSpacing(3)
+        row = QHBoxLayout()
+        row.setSpacing(5)
+        row.addWidget(self.error_label)
+        row.addWidget(self.close_notice, alignment=Qt.AlignTop)
+        self._bubble_layout.addLayout(row)
+        self._bubble_layout.addWidget(self.retry_button, alignment=Qt.AlignLeft)
         backend.errorOccurred.connect(self.show_error)
+        backend.retryNotice.connect(self._show_retry_notice)
+        backend.widgetStyleChanged.connect(self._apply_style)
+        self._apply_style()
+
+    def _apply_style(self):
+        self._pill_style = self.backend.widget_style() == 2
+        dimensions = (128, 52) if self._pill_style else (58, 58)
+        self.setFixedSize(*dimensions)
+        if self.isVisible():
+            self._restore_position()
+        self.update()
 
     def show_error(self, message, retryable):
-        self.error_label.setText("Fehler aufgetreten: " + message)
-        self.retry_button.setVisible(retryable)
-        self.error_popup.adjustSize()
-        area = (self.screen() or QApplication.primaryScreen()).availableGeometry()
-        self.error_popup.move(max(area.left(), self.x() - self.error_popup.width() - 10), max(area.top(), min(self.y(), area.bottom() - self.error_popup.height())))
-        self.error_popup.show()
-        self.error_popup.raise_()
+        if self.isVisible():
+            self._show_bubble(message, retryable=retryable)
 
-    def _keep_on_top(self):
-        if not self.isVisible():
-            self.show()
-        # Andere Always-on-top-Fenster können den Punkt überdecken. Ohne
-        # Aktivierung erneut an die Spitze der Topmost-Gruppe setzen.
-        user32 = ctypes.windll.user32
-        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
-        user32.SetWindowPos(self.winId().__int__(), wintypes.HWND(-1), 0, 0, 0, 0, 0x0013)
+    def _show_retry_notice(self, message):
+        if message and self.isVisible():
+            self._show_bubble(message, in_progress=True)
+        elif self._bubble_is_retry:
+            self.error_popup.hide()
+
+    def _show_bubble(self, message, *, retryable=False, in_progress=False):
+        self._bubble_is_retry = in_progress
+        self.error_label.setText(message)
+        width = self.error_label.fontMetrics().horizontalAdvance(message) + 2
+        self.error_label.setFixedWidth(min(184, width))
+        self.retry_button.setVisible(retryable)
+        self.close_notice.setVisible(not in_progress)
+        self._position_error_popup()
+        if not self.error_popup.isVisible():
+            self.error_popup.setWindowOpacity(.72)
+            self.error_popup.show()
+            self._bubble_slide.start()
+
+    def _animate_bubble(self, value):
+        self.error_popup.setWindowOpacity(1 - value * .056)
+        self._position_error_popup(value)
+
+    def _position_error_popup(self, slide=0):
+        area = self.screen().availableGeometry()
+        popup = self.error_popup
+        self._bubble_layout.activate()
+        popup.adjustSize()
+        popup.above = self.y() - area.top() >= popup.height() + 16
+        center = self.x() + self.width() // 2
+        left = max(area.left(), min(center - popup.width() // 2, area.right() + 1 - popup.width()))
+        popup.tail_x = max(15, min(center - left, popup.width() - 15))
+        y = self.y() - popup.height() - 7 + slide if popup.above else self.y() + self.height() + 7 - slide
+        popup.move(left, max(area.top(), min(y, area.bottom() + 1 - popup.height())))
+        popup.update()
+
+    def set_minimized(self, minimized):
+        if minimized:
+            if not self.isVisible() or self.isMinimized():
+                self._restore_position()
+        else:
+            self.error_popup.hide()
+        if minimized and self.isMinimized():
+            self.showNormal()
+        else:
+            self.setVisible(minimized)
+        self.set_mode(self.mode)
+        if minimized and self.backend.retry_notice and not self.error_popup.isVisible():
+            self._show_retry_notice(self.backend.retry_notice)
+
+    def _restore_position(self):
+        stored = self._placement.value(self.POSITION_KEY)
+        if isinstance(stored, QPoint):
+            screen = QApplication.screenAt(stored + self.rect().center())
+            if screen is not None:
+                self._move_to_screen(stored, screen)
+                return
+        screen = self.backend.window.screen() or QApplication.primaryScreen()
+        area = screen.availableGeometry()
+        self._move_to_screen(
+            QPoint(area.right() - self.width() - 20, area.bottom() - self.height() - 20), screen,
+        )
+
+    def _move_to_screen(self, position, screen):
+        area = screen.availableGeometry()
+        self.move(
+            max(area.left(), min(position.x(), area.right() + 1 - self.width())),
+            max(area.top(), min(position.y(), area.bottom() + 1 - self.height())),
+        )
+        if self.error_popup.isVisible():
+            self._position_error_popup()
 
     def set_mode(self, mode: str):
         self.mode = mode
         if mode == "recording":
+            self.error_popup.hide()
+        if self.isVisible() and mode in {"recording", "working"}:
             self._visual_timer.start()
         else:
             self._visual_timer.stop()
         self.update()
 
+    def _animate(self):
+        self._icon_angle = (self._icon_angle + 18) % 360
+        self.update()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.update()
+
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.backend.show_main()
+        if event.button() != Qt.LeftButton:
+            super().mousePressEvent(event)
+            return
+        self._press_position = event.globalPosition().toPoint()
+        self._press_origin = self.pos()
+        self._press_moved = False
+        self._hold_timer.start()
+        event.accept()
+
+    def _begin_drag(self):
+        self._dragging = True
+        self.setCursor(Qt.ClosedHandCursor)
+
+    def mouseMoveEvent(self, event):
+        if self._press_position is None or not event.buttons() & Qt.LeftButton:
+            super().mouseMoveEvent(event)
+            return
+        pointer = event.globalPosition().toPoint()
+        if (pointer - self._press_position).manhattanLength() >= QApplication.startDragDistance():
+            self._press_moved = True
+        if self._dragging:
+            self._drag_to(pointer)
+        event.accept()
+
+    def _drag_to(self, pointer):
+        screen = QApplication.screenAt(pointer)
+        if screen is not None:
+            self._move_to_screen(self._press_origin + pointer - self._press_position, screen)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() != Qt.LeftButton or self._press_position is None:
+            super().mouseReleaseEvent(event)
+            return
+        if self._dragging:
+            self._drag_to(event.globalPosition().toPoint())
+            if self.pos() != self._press_origin:
+                self._placement.setValue(self.POSITION_KEY, self.pos())
+                self._placement.sync()
+        should_open = not self._dragging and not self._press_moved and self.rect().contains(event.position().toPoint())
+        self._reset_press()
+        event.accept()
+        if should_open:
+            self.backend.show_maximized()
+
+    def hideEvent(self, event):
+        self._reset_press()
+        super().hideEvent(event)
+
+    def _reset_press(self):
+        self._hold_timer.stop()
+        self._press_position = None
+        self._dragging = False
+        self.setCursor(Qt.PointingHandCursor)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        colors = {
-            "recording": "#ef495a", "working": "#456cf4", "error": "#c8475b",
-            "suggestion": "#8b62df", "microphone_warning": "#eaa93d",
-        }
-        color = QColor(colors.get(self.mode, "#20b978"))
-        painter.setBrush(color)
-        painter.setPen(QPen(QColor("#8bf0c1") if self.mode == "ready" else color.lighter(140), 2))
-        painter.drawEllipse(4, 4, 50, 50)
-        painter.setPen(QPen(QColor("white"), 3, Qt.SolidLine, Qt.RoundCap))
+        fill = "#080808" if self._pill_style else "#191919"
+        painter.setBrush(QColor("#303030" if self.underMouse() else fill))
+        painter.setPen(QPen(QColor("#858585" if self.underMouse() else "#424242"), 1))
+        radius = self.height() / 2 if self._pill_style else 14
+        painter.drawRoundedRect(QRectF(1, 1, self.width() - 2, self.height() - 2), radius, radius)
+        center_x, center_y = self.width() // 2, self.height() // 2
+
         if self.mode == "recording":
-            # Jede Säule basiert auf der tatsächlich aufgenommenen
-            # Mikrofonlautstärke der letzten Millisekunden.
-            levels = list(self.backend.recorder.waveform)[-14:]
-            if not levels:
-                levels = [0.0]
-            count = len(levels)
-            for index, level in enumerate(levels):
-                x = 13 + (index + .5) * 32 / count
-                height = 3 + min(19, int((level ** .5) * 180))
-                painter.drawLine(int(x), 29 - height // 2, int(x), 29 + height // 2)
-        elif self.mode == "working":
-            painter.drawArc(18, 18, 22, 22, 35 * 16, 260 * 16)
-        elif self.mode == "microphone_warning":
-            # Kein sicherer Beweis für ein stummes Mikrofon, aber ein klarer
-            # Hinweis, dass seit dem Aufnahmestart kein Eingangssignal ankommt.
-            painter.setPen(QPen(QColor("#1b2026"), 4, Qt.SolidLine, Qt.RoundCap))
-            painter.drawLine(29, 16, 29, 32)
-            painter.setBrush(QColor("#1b2026")); painter.setPen(Qt.NoPen)
-            painter.drawEllipse(27, 38, 4, 4)
+            painter.setPen(QPen(QColor("#f5f5f5"), 2, Qt.SolidLine, Qt.RoundCap))
+            for index, height in enumerate(self.backend.waveform_levels()):
+                x = center_x - 13 + index * 5.2
+                painter.drawLine(int(x), center_y - height // 2, int(x), center_y + height // 2)
         else:
-            painter.setBrush(QColor("white")); painter.setPen(Qt.NoPen)
-            painter.drawRoundedRect(24, 15, 10, 17, 5, 5)
-            painter.setPen(QPen(QColor("white"), 2, Qt.SolidLine, Qt.RoundCap))
-            painter.drawArc(19, 22, 20, 17, 0, -180 * 16)
-            painter.drawLine(29, 39, 29, 43); painter.drawLine(23, 43, 35, 43)
+            painter.translate(center_x, center_y)
+            if self.mode == "working":
+                painter.rotate(self._icon_angle)
+            icon_radius = 15 if self._pill_style else 12
+            self._icons[self.mode].render(painter, QRectF(-icon_radius, -icon_radius, icon_radius * 2, icon_radius * 2))
 
 
 class Backend(QObject):
@@ -220,6 +423,8 @@ class Backend(QObject):
     requestShow = Signal()
     requestSuggestion = Signal(str, str)
     errorOccurred = Signal(str, bool)
+    retryNotice = Signal(str)
+    widgetStyleChanged = Signal()
     correctionSuggestionChanged = Signal()
     retryStateChanged = Signal()
     updateStatusChanged = Signal()
@@ -228,19 +433,29 @@ class Backend(QObject):
         super().__init__()
         self.app = app
         self.settings = read_config()
+        self._settings_lock = threading.Lock()
         self.recorder = Recorder()
         self.ducker = AudioDucker()
         self.media = MediaPlaybackController()
         self.model = None
         self.model_name = None
         self.recording = False
+        self._recording_event = threading.Event()
+        self._processing = False
+        self._closing = False
+        self._live_dictation = None
+        self._recording_parts = None
+        self._recording_source = ""
+        self._groq_client = GroqClient()
+        self.mode = "ready"
+        self.retry_notice = ""
+        self.modeChanged.connect(self._remember_mode)
+        self.retryNotice.connect(self._remember_retry_notice)
         self.correction_token = 0
         self.suggestion = None
         self._last_error_entry = None
-        # Lange Transkripte sind für QML deutlich teurer als das Einlesen der
-        # Einstellungsdatei. Deshalb geben wir beim Start nur eine kleine,
-        # aktuelle Seite an die UI und erweitern sie ausschließlich auf Klick.
         self._history_visible_count = HISTORY_PAGE_SIZE
+        self._history_query = ()
         self._retrying_history_index = -1
         self._microphone_test_active = False
         self._microphone_watch_token = 0
@@ -249,6 +464,8 @@ class Backend(QObject):
         self._window_positioned = False
         self.window = None
         self.orb = None
+        self._desktop_check = QTimer(self, singleShot=True, interval=80)
+        self._desktop_check.timeout.connect(self._sync_after_focus_change)
         # Windows zeigt Benachrichtigungen für klassische Desktop-Apps über
         # das System-Tray an. Das Icon entspricht bewusst dem App-Icon und
         # bleibt klein im ausgeblendeten Tray-Bereich, während der Punkt unten
@@ -261,10 +478,35 @@ class Backend(QObject):
         self._instance_socket = None
         self._active = self._claim_instance()
         if self._active:
+            threading.Thread(target=self._prepare_microphone, name="stt-microphone", daemon=True).start()
+            self._retention_timer = QTimer(self, interval=15 * 60 * 1000)
+            self._retention_timer.timeout.connect(self._prune_recordings)
+            self._retention_timer.start()
+            QTimer.singleShot(0, self._prune_recordings)
             threading.Thread(target=self._listen_for_second_start, daemon=True).start()
             threading.Thread(target=self._hotkey_loop, daemon=True).start()
             threading.Thread(target=self._escape_watch_loop, daemon=True).start()
             threading.Thread(target=self._check_updates, daemon=True).start()
+
+    def _prepare_microphone(self):
+        try:
+            self.recorder.prepare()
+        except Exception:
+            logger.info("Mikrofon konnte beim App-Start nicht vorbereitet werden", exc_info=True)
+
+    @Slot(str)
+    def _remember_mode(self, mode):
+        self.mode = mode
+
+    @Slot(str)
+    def _remember_retry_notice(self, message):
+        self.retry_notice = message
+
+    @Slot(result="QVariantList")
+    def waveform_levels(self):
+        levels = list(self.recorder.waveform)[-6:]
+        levels = [0.0] * (6 - len(levels)) + levels
+        return [4 + min(20, int(level ** 0.5 * 150)) for level in levels]
 
     def _claim_instance(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -309,6 +551,12 @@ class Backend(QObject):
         vk_escape = 0x1B
         was_down = False
         while self._active:
+            self._recording_event.wait()
+            if not self._active:
+                break
+            if not self.recording:
+                was_down = False
+                continue
             is_down = bool(user32.GetAsyncKeyState(vk_escape) & 0x8000)
             if is_down and not was_down and self.recording:
                 self.requestCancel.emit()
@@ -342,7 +590,9 @@ class Backend(QObject):
     @Slot()
     def toggle(self):
         if self.recording:
+            self._processing = True
             self.recording = False
+            self._recording_event.clear()
             self._microphone_watch_token += 1
             self.ducker.restore()
             self.media.resume()
@@ -351,25 +601,56 @@ class Backend(QObject):
             self.stateChanged.emit("Text wird verarbeitet …")
             threading.Thread(target=self._transcribe, daemon=True).start()
             return
+        if self._processing or self._retrying_history_index >= 0 or self._microphone_test_active:
+            return
         try:
-            DesktopApp.clear_clipboard()
             self.recorder.start()
-            self.ducker.apply(self.settings.get("audio_duck", "Aus"))
-            if self.settings.get("pause_media", False):
-                self.media.pause()
+            self._recording_source = self.current_source()
+            key = self.current_api_key().strip()
+            if key and self._recording_source != "Lokal (Whisper)":
+                prompt = self._groq_prompt()
+                parts = self._recording_parts = GroqParts()
+                self._live_dictation = LiveDictation(
+                    self.recorder.frames,
+                    lambda audio, previous, cancelled: self._groq(
+                        audio, key=key, prompt=prompt, previous=previous, cancelled=cancelled,
+                        parts=parts,
+                    ),
+                )
             self.recording = True
+            self._recording_event.set()
             self._microphone_watch_token += 1
             watch_token = self._microphone_watch_token
             self.recordingChanged.emit(True)
             self.modeChanged.emit("recording")
             self.stateChanged.emit("Aufnahme läuft")
             threading.Thread(target=self._watch_microphone_signal, args=(watch_token,), daemon=True).start()
+            QTimer.singleShot(0, lambda: self._apply_recording_controls(watch_token))
         except Exception as error:
             logger.exception("Aufnahme konnte nicht gestartet werden")
+            if self._live_dictation:
+                self._live_dictation.cancel()
+                self._live_dictation = None
+            self._recording_parts = None
+            try:
+                self.recorder.stop()
+            except Exception:
+                logger.exception("Mikrofon konnte nach dem Startfehler nicht freigegeben werden")
             self.errorOccurred.emit("Aufnahme konnte nicht gestartet werden.", False)
             self.media.resume()
             self.stateChanged.emit(f"Mikrofonfehler: {error}")
             self.modeChanged.emit("error")
+
+    def _apply_recording_controls(self, token):
+        if self._closing or not self.recording or token != self._microphone_watch_token:
+            return
+        DesktopApp.clear_clipboard()
+        try:
+            self.ducker.apply(self.settings.get("audio_duck", "Aus"))
+        except Exception:
+            logger.exception("Audio-Absenkung konnte nicht gestartet werden")
+        if self.settings.get("pause_media", False):
+            self.media.pause()
 
     @Slot()
     def cancel(self):
@@ -378,11 +659,16 @@ class Backend(QObject):
             return
         try:
             self.recording = False
+            self._recording_event.clear()
             self._microphone_watch_token += 1
+            if self._live_dictation:
+                self._live_dictation.cancel()
+                self._live_dictation = None
+            self._recording_parts = None
             self.ducker.restore()
             self.media.resume()
             audio_file = self.recorder.stop_to_file()
-            audio_name = DesktopApp.archive_audio(audio_file)
+            audio_name = DesktopApp.archive_audio(audio_file, self.audio_retention_days())
             self.settings.setdefault("history", []).insert(0, {
                 "at": time.time(), "text": "", "audio": audio_name,
                 "duration": self.recorder.duration, "status": "abgebrochen",
@@ -402,6 +688,11 @@ class Backend(QObject):
         kein Fehlerzustand: Sprechen hebt sie sofort wieder auf.
         """
         quiet_since = time.monotonic()
+        # Das erste Laden des Detektors kann parallel zum Diktat erfolgen.
+        try:
+            speech_detector()
+        except Exception:
+            logger.exception("Spracherkennung konnte nicht vorgeladen werden")
         warning_visible = False
         while self.recording and token == self._microphone_watch_token:
             if self.recorder.level >= 0.00035:
@@ -421,12 +712,17 @@ class Backend(QObject):
         output = ""
         try:
             audio_file = self.recorder.stop_to_file()
-            raw = self._transcribe_audio(audio_file, self.settings.get("transcription_source", "Groq (schnell & genau)"))
+            if self._live_dictation:
+                raw = self._live_dictation.finish()
+            else:
+                raw = self._transcribe_audio(audio_file, self._recording_source)
+            if self._closing:
+                return
             output = self._clean(raw)
             if not output:
-                raise RuntimeError("Kein Text erkannt")
+                raise NoSpeechDetected("Keine Sprache erkannt")
             DesktopApp.copy_and_paste(output)
-            audio_name = DesktopApp.archive_audio(audio_file)
+            audio_name = DesktopApp.archive_audio(audio_file, self.audio_retention_days())
             self.settings.setdefault("history", []).insert(0, {"at": time.time(), "text": output, "audio": audio_name, "duration": self.recorder.duration, "status": "fertig"})
             self._save()
             self.transcriptChanged.emit(output)
@@ -434,18 +730,35 @@ class Backend(QObject):
             self.stateChanged.emit("Fertig · Text eingefügt")
             self.modeChanged.emit("ready")
             self.start_correction_watch(output)
+        except NoSpeechDetected as error:
+            self.stateChanged.emit(str(error))
+            self.modeChanged.emit("ready")
         except Exception as error:
             logger.exception("Transkription oder Einfügen fehlgeschlagen")
+            if self._closing:
+                return
             entry = None
             if audio_file and audio_file.exists():
-                audio_name = DesktopApp.archive_audio(audio_file)
+                audio_name = DesktopApp.archive_audio(audio_file, self.audio_retention_days())
                 entry = {"at": time.time(), "text": output, "audio": audio_name, "duration": self.recorder.duration, "status": "fehlgeschlagen", "error": str(error)}
+                if audio_name and self._recording_parts and self._recording_parts.completed:
+                    entry["groq_parts"] = self._recording_parts.completed
+                    entry["groq_live"] = True
                 self.settings.setdefault("history", []).insert(0, entry)
                 self._save(); self.historyChanged.emit()
             self._last_error_entry = entry
-            self.errorOccurred.emit("Text konnte nicht eingefügt werden." if output else "Transkription fehlgeschlagen.", bool(entry and (output or entry.get("audio"))))
+            message = str(error) if isinstance(error, GroqUnavailable) else (
+                "Text konnte nicht eingefügt werden." if output else "Transkription fehlgeschlagen."
+            )
+            self.errorOccurred.emit(message, bool(entry and (output or entry.get("audio"))))
             self.stateChanged.emit(f"Fehler: {error}")
             self.modeChanged.emit("error")
+        finally:
+            if self._live_dictation:
+                self._live_dictation.cancel()
+                self._live_dictation = None
+            self._recording_parts = None
+            self._processing = False
 
     @Slot()
     def retry_last_error(self):
@@ -473,20 +786,35 @@ class Backend(QObject):
         if index >= 0:
             self.retry(index, self.current_source())
 
-    def _transcribe_audio(self, audio_file: Path, source: str):
-        if source == "Lokal (Whisper)":
+    def _transcribe_audio(self, audio_file: Path, source: str, *, parts=None):
+        with tempfile.TemporaryDirectory(prefix="stt-speech-") as folder:
+            speech_file = prepare_speech(audio_file, Path(folder) / "speech.wav")
+            if speech_file is None:
+                raise NoSpeechDetected("Keine Sprache erkannt")
+            if source != "Lokal (Whisper)":
+                return self._groq(speech_file, parts=parts)
+
+            import numpy as np
+
             choice = self.settings.get("model", "small")
             if self.model_name != choice:
                 self.stateChanged.emit(f"Aktiviere {choice} im Arbeitsspeicher …")
                 self.model = load_whisper_model(choice, download_root=str(CACHE))
                 self.model_name = choice
-            return self.model.transcribe(str(audio_file), language="de", fp16=False, temperature=0, verbose=None)["text"]
-        return self._groq(audio_file)
+            with wave.open(str(speech_file), "rb") as stream:
+                pcm = stream.readframes(stream.getnframes())
+            audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+            # Kurze Diktate passen in ein einziges Whisper-Fenster.
+            # Längere Aufnahmen brauchen die Zeitmarken für saubere Übergänge.
+            return self.model.transcribe(
+                audio, language="de", fp16=False, temperature=0, verbose=None,
+                condition_on_previous_text=False, without_timestamps=len(audio) <= 28 * SAMPLE_RATE,
+            )["text"]
 
     @Slot(int, str)
     def retry(self, history_index, source):
-        if self._retrying_history_index >= 0:
-            self.stateChanged.emit("Eine erneute Transkription läuft bereits")
+        if self._retrying_history_index >= 0 or self._processing or self.recording or self._microphone_test_active:
+            self.stateChanged.emit("Eine Aufnahme oder Transkription läuft bereits")
             return
         entries = self.settings.get("history", [])
         if history_index < 0 or history_index >= len(entries):
@@ -503,47 +831,70 @@ class Backend(QObject):
         threading.Thread(target=self._retry_audio, args=(history_index, audio_path, source), daemon=True).start()
 
     def _retry_audio(self, history_index, audio_path, source):
+        item = self.settings["history"][history_index]
+        parts = None
         try:
-            output = self._clean(self._transcribe_audio(audio_path, source))
+            if source != "Lokal (Whisper)":
+                parts = GroqParts(item.get("groq_parts", ()))
+            if parts is not None and item.get("groq_live"):
+                task = LiveDictation.from_recording(
+                    audio_path, lambda audio, previous, cancelled: self._groq(
+                        audio, previous=previous, cancelled=cancelled, parts=parts,
+                    ),
+                )
+                output = self._clean(task.finish())
+            else:
+                output = self._clean(self._transcribe_audio(audio_path, source, parts=parts))
             if not output:
                 raise RuntimeError("Kein Text erkannt")
-            item = self.settings["history"][history_index]
             item["text"] = output; item["status"] = "fertig"; item.pop("error", None)
+            item.pop("groq_parts", None)
+            item.pop("groq_live", None)
             self._save(); self.historyChanged.emit(); self.transcriptChanged.emit(output)
             self.stateChanged.emit("Erneute Transkription fertig"); self.modeChanged.emit("ready")
         except Exception as error:
             logger.exception("Erneute Transkription fehlgeschlagen")
-            item = self.settings["history"][history_index]
             item["status"] = "fehlgeschlagen"; item["error"] = str(error)
+            if parts is not None:
+                item["groq_parts"] = parts.completed
             self._save(); self.historyChanged.emit()
             self._last_error_entry = item
-            self.errorOccurred.emit("Erneute Transkription fehlgeschlagen.", True)
+            self.errorOccurred.emit(str(error) if isinstance(error, GroqUnavailable) else "Erneute Transkription fehlgeschlagen.", True)
             self.stateChanged.emit(f"Erneuter Versuch fehlgeschlagen: {error}"); self.modeChanged.emit("error")
         finally:
             self._retrying_history_index = -1
             self.retryStateChanged.emit()
 
-    def _groq(self, audio_file: Path):
-        key = self.settings.get("groq_api_key", "").strip()
+    def _groq_prompt(self):
+        terms = list(self.settings.get("replacements", {}).values())
+        return "Deutsch. Wichtige Schreibweisen: " + ", ".join(terms[:40]) if terms else "Deutsch."
+
+    def _groq(self, audio_file: Path, *, key=None, prompt=None, previous="", cancelled=None, parts=None):
+        key = self.current_api_key().strip() if key is None else key
         if not key:
             raise RuntimeError("Groq API-Schlüssel fehlt")
-        terms = [written for _spoken, written in self.settings.get("replacements", {}).items()]
-        prompt = "Deutsch. Wichtige Schreibweisen: " + ", ".join(terms[:40]) if terms else "Deutsch."
+        prompt = self._groq_prompt() if prompt is None else prompt
+        parts = GroqParts() if parts is None else parts
+        is_cancelled = cancelled or (lambda: self._closing)
 
-        # Lange Recorder-Dateien sind WAV-Dateien. Sie werden vor dem Upload
-        # gesplittet, weil Groq im Free-Tier pro Datei maximal 25 MB annimmt.
-        if audio_file.suffix.lower() == ".wav" and self._wav_needs_chunking(audio_file):
-            with tempfile.TemporaryDirectory(prefix="speech-to-text-") as folder:
-                chunks = self._split_wav(audio_file, Path(folder))
-                texts = []
-                for index, chunk in enumerate(chunks, start=1):
-                    self.stateChanged.emit(f"Transkribiere Teil {index} von {len(chunks)} …")
-                    # Die letzten Wörter helfen dem Modell am Übergang zweier Teile.
-                    continuation = " ".join(texts[-1].split()[-35:]) if texts else ""
-                    chunk_prompt = f"{prompt} Fortsetzung: {continuation}" if continuation else prompt
-                    texts.append(self._groq_upload(chunk, key, chunk_prompt))
-                return self._merge_chunk_texts(texts)
-        return self._groq_upload(audio_file, key, prompt)
+        with tempfile.TemporaryDirectory(prefix="speech-to-text-") as folder:
+            chunks = self._split_wav(audio_file, Path(folder)) if self._wav_needs_chunking(audio_file) else [audio_file]
+            texts = []
+            for chunk in chunks:
+                if is_cancelled():
+                    return ""
+                context = texts[-1] if texts else previous
+                texts.append(parts.submit(
+                    chunk, lambda: self._upload_part(chunk, key, prompt, context, is_cancelled),
+                    self.retryNotice.emit, is_cancelled,
+                ))
+            return self._merge_chunk_texts(texts)
+
+    def _upload_part(self, chunk, key, prompt, context, cancelled):
+        result = self._groq_client.transcribe(chunk, key, prompt)
+        if cancelled():
+            return ""
+        return self._groq_client.correct(result, key, context)
 
     @staticmethod
     def _wav_needs_chunking(audio_file: Path):
@@ -601,16 +952,8 @@ class Backend(QObject):
             merged.extend(words)
         return " ".join(merged)
 
-    @staticmethod
-    def _groq_upload(audio_file: Path, key: str, prompt: str):
-        config = f'header = "Authorization: Bearer {key}"\nheader = "Accept: application/json"\n'
-        command = [shutil.which("curl.exe") or "curl.exe", "--config", "-", "--silent", "--show-error", "--fail-with-body", "--max-time", "60", "--form", "model=whisper-large-v3-turbo", "--form", "language=de", "--form", "temperature=0", "--form", f"prompt={prompt}", "--form", f"file=@{audio_file};type=audio/wav", "https://api.groq.com/openai/v1/audio/transcriptions"]
-        result = subprocess.run(command, input=config, text=True, encoding="utf-8", errors="replace", capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-        if result.returncode:
-            raise RuntimeError("Groq ist gerade nicht erreichbar")
-        return json.loads(result.stdout).get("text", "")
-
     def _clean(self, text):
+        text = resolve_self_corrections(text)
         for pattern in FILLERS:
             text = re.sub(pattern, "", text, flags=re.IGNORECASE)
         for spoken, written in sorted(self.settings.get("replacements", {}).items(), key=lambda item: len(item[0]), reverse=True):
@@ -783,28 +1126,84 @@ class Backend(QObject):
         )
 
     def _save(self):
-        CONFIG.write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
+        with self._settings_lock:
+            temporary = CONFIG.with_suffix(".tmp")
+            try:
+                temporary.write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
+                temporary.replace(CONFIG)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def _history_matches(self):
+        return [
+            (index, item) for index, item in enumerate(self.settings.get("history", []))
+            if not self._history_query or all(term in item.get("text", "").casefold() for term in self._history_query)
+        ]
+
+    @staticmethod
+    def _history_rows(matches):
+        return [
+            {"historyIndex": index, "text": item.get("text", ""), "at": item.get("at", 0),
+             "status": item.get("status", "fertig"),
+             "audioAvailable": bool(item.get("audio") and (RECORDINGS / item["audio"]).is_file())}
+            for index, item in matches
+        ]
 
     @Slot(result="QVariantList")
     def history(self):
-        return self.settings.get("history", [])[:self._history_visible_count]
-
-    @Slot(result=bool)
-    def history_has_more(self):
-        return len(self.settings.get("history", [])) > self._history_visible_count
+        return self._history_rows(self._history_matches()[:self._history_visible_count])
 
     @Slot(result=int)
     def hidden_history_count(self):
-        return max(0, len(self.settings.get("history", [])) - self._history_visible_count)
+        return max(0, len(self._history_matches()) - self._history_visible_count)
 
     @Slot()
+    def reset_history(self):
+        self._history_query = ()
+        self._history_visible_count = HISTORY_PAGE_SIZE
+
+    @Slot(str)
+    def search_history(self, query):
+        self._history_query = tuple(query.casefold().split())
+        self._history_visible_count = HISTORY_PAGE_SIZE
+
+    @Slot(result="QVariantList")
     def load_more_history(self):
-        """Lädt die nächste kleine Verlaufsseite erst auf ausdrücklichen Klick."""
-        total = len(self.settings.get("history", []))
-        if self._history_visible_count >= total:
+        start = self._history_visible_count
+        entries = self._history_matches()[start:start + HISTORY_PAGE_SIZE]
+        self._history_visible_count += len(entries)
+        return self._history_rows(entries)
+
+    @Slot(result=int)
+    def audio_retention_days(self):
+        days = self.settings.get("audio_retention_days", DEFAULT_AUDIO_RETENTION_DAYS)
+        return days if days in AUDIO_RETENTION_OPTIONS else DEFAULT_AUDIO_RETENTION_DAYS
+
+    @Slot(int)
+    def set_audio_retention_days(self, days):
+        if days in AUDIO_RETENTION_OPTIONS and days != self.audio_retention_days():
+            self.settings["audio_retention_days"] = days
+            self._save()
+            self._prune_recordings()
+
+    def _prune_recordings(self):
+        if self._closing:
             return
-        self._history_visible_count = min(total, self._history_visible_count + HISTORY_PAGE_SIZE)
-        self.historyChanged.emit()
+        if self._processing or self._retrying_history_index >= 0:
+            QTimer.singleShot(30_000, self._prune_recordings)
+        elif DesktopApp.prune_audio_archive(self.audio_retention_days()):
+            self.historyChanged.emit()
+
+    @Slot(result=int)
+    def widget_style(self):
+        return 2 if self.settings.get("widget_style") == 2 else 1
+
+    @Slot(int)
+    def set_widget_style(self, style):
+        if style in (1, 2) and style != self.widget_style():
+            self.settings["widget_style"] = style
+            self._save()
+            self.widgetStyleChanged.emit()
 
     @Slot(result="QVariantList")
     def rules(self): return [{"spoken": key, "written": value} for key, value in self.settings.get("replacements", {}).items()]
@@ -922,7 +1321,7 @@ class Backend(QObject):
 
     @Slot()
     def test_microphone(self):
-        if self.recording or self._microphone_test_active:
+        if self.recording or self._processing or self._retrying_history_index >= 0 or self._microphone_test_active:
             return
         try:
             self.recorder.start()
@@ -934,10 +1333,7 @@ class Backend(QObject):
 
     def _finish_microphone_test(self):
         try:
-            if self.recorder.stream:
-                self.recorder.stream.stop()
-                self.recorder.stream.close()
-                self.recorder.stream = None
+            self.recorder.stop()
             self.recorder.frames = []
             self.stateChanged.emit("Mikrofon erkannt – Test erfolgreich")
         except Exception as error:
@@ -948,17 +1344,57 @@ class Backend(QObject):
     @Slot()
     def show_main(self):
         if self.window:
-            self.window.showNormal()
-            self._fit_window_on_screen(force_center=not self._window_positioned)
-            self.window.raise_(); self.window.requestActivate()
-        # Der Punkt bleibt bewusst sichtbar – auch bei aktivem Hauptfenster.
-        if self.orb: self.orb.show()
+            if self.window.visibility() in (QWindow.Minimized, QWindow.Hidden):
+                self.window.showNormal()
+                self._fit_window_on_screen(force_center=not self._window_positioned)
+            self.window.raise_()
+            self.window.requestActivate()
+
+    @Slot()
+    def show_maximized(self):
+        if self.window:
+            self.window.showMaximized()
+            self.window.raise_()
+            self.window.requestActivate()
 
     @Slot()
     def hide_main(self):
-        # Nicht verstecken: minimierte Fenster bleiben in der Windows-Taskleiste.
-        if self.window: self.window.showMinimized()
-        if self.orb: self.orb.show()
+        if self.window:
+            self.window.showMinimized()
+
+    def attach_window(self, window):
+        self.window = window
+        window.visibilityChanged.connect(self._sync_orb_visibility)
+        window.windowStateChanged.connect(self._sync_orb_visibility)
+        window.activeChanged.connect(self._on_window_active_changed)
+
+    def _on_window_active_changed(self):
+        if self.window.isActive():
+            self._desktop_check.stop()
+            self._sync_orb_visibility()
+        else:
+            # Windows kann während des Fokuswechsels kurz kein Vordergrundfenster melden.
+            self._desktop_check.start()
+
+    def _sync_after_focus_change(self):
+        if self._closing:
+            return
+        if (self.window.isVisible() and not self.window.isActive()
+                and not (self.window.windowStates() & Qt.WindowMinimized)
+                and _desktop_is_foreground()):
+            self.hide_main()
+        self._sync_orb_visibility()
+
+    def _sync_orb_visibility(self, *_):
+        if self._closing:
+            return
+        minimized = self.window.isVisible() and (
+            self.window.visibility() == QWindow.Minimized or bool(self.window.windowStates() & Qt.WindowMinimized)
+        )
+        if minimized and self.orb is None:
+            self.orb = StatusOrb(self)
+        if self.orb:
+            self.orb.set_minimized(minimized)
 
     def _fit_window_on_screen(self, force_center=False):
         """Hält das Fenster innerhalb des nutzbaren Bereichs (inklusive Taskleiste)."""
@@ -982,13 +1418,22 @@ class Backend(QObject):
 
     @Slot()
     def quit(self):
+        self._closing = True
+        if self._live_dictation:
+            self._live_dictation.cancel()
         self._active = False
+        self._recording_event.set()
+        try:
+            self.recorder.close()
+        except Exception:
+            logger.exception("Mikrofon konnte beim Beenden nicht freigegeben werden")
         self.ducker.restore()
         self.media.close()
         try: self._instance_socket.close()
         except Exception: pass
+        self._desktop_check.stop()
         if self.orb:
-            self.orb._topmost_timer.stop()
+            self.orb.set_minimized(False)
             self.orb.error_popup.close()
             self.orb.close()
         if self.tray: self.tray.hide()
@@ -1008,8 +1453,7 @@ def main():
     engine.rootContext().setContextProperty("backend", backend)
     engine.load(QUrl.fromLocalFile(str(ROOT / "stt.qml")))
     if not engine.rootObjects(): return 1
-    backend.window = engine.rootObjects()[0]
-    backend.orb = StatusOrb(backend)
+    backend.attach_window(engine.rootObjects()[0])
     # QSystemTrayIcon ist der Windows-kompatible Kanal für Toast-/Balloon-
     # Benachrichtigungen. Ohne ein sichtbares Tray-Icon werden diese von
     # Windows für klassische Desktop-Anwendungen häufig unterdrückt.
@@ -1017,7 +1461,7 @@ def main():
     backend.tray.setToolTip("Speech to Text")
     backend.tray.show()
     backend._fit_window_on_screen(force_center=True)
-    QTimer.singleShot(120, backend.hide_main)
+    backend.hide_main()
     return app.exec()
 
 
