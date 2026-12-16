@@ -18,8 +18,8 @@ Commit liegt.
    bleibt lokal und ist absichtlich in `.gitignore` enthalten.
 
 Danach reicht ein Push nach `main`: Beim nächsten Öffnen prüft die App den
-Remote-Stand. Unter **Einstellungen → App → Updates** stehen der laufende Stand und
-bei einem verfügbaren Update der Ziel-Commit und die jüngsten Änderungen.
+Remote-Stand. Unter **Einstellungen → App → Updates** stehen die laufende Version
+und bei einem verfügbaren Update die Zielversion und die jüngsten Änderungen.
 Über **Hilfe in Codex öffnen** startet bei einem Problem ein lokaler Codex-Chat
 mit vorbereitetem Prompt. Der Prompt übernimmt den Update-Status, und du kannst
 ihn vor dem Absenden prüfen. Wenn sich Codex nicht öffnen lässt, liegt der
@@ -31,6 +31,13 @@ neu. Der Installer prüft, ob die neue Version startet. Falls nicht, versucht er
 zur vorherigen Version zurückzukehren und sie zu öffnen. Der letzte Ausgang
 steht unter **Updates**. Lokale Daten wie Wörterbuch, Verlauf und Aufnahmen
 liegen weiterhin im App-Ordner.
+
+## Versionsnummern
+
+Vor jeder Veröffentlichung auf `main` die Datei `VERSION` mit aktualisieren.
+Für normale Updates geht es von `1.1` auf `1.2`, `1.3` und so weiter. Bei
+einer größeren Veröffentlichung beginnt die nächste Hauptversion bei `2.0`.
+Die technischen Details zeigen weiterhin den genauen Git-Commit.
 
 ## Sicherheit
 

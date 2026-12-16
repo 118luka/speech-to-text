@@ -891,20 +891,32 @@ ApplicationWindow {
                                 property bool detailsOpen: false
                                 property bool codexPromptCopied: false
 
+                                function versionLabel(version, revision) {
+                                    if (!version)
+                                        return "Commit " + (revision || "").slice(0, 8)
+                                    // Ein Build ohne Versionssprung bleibt vom laufenden Build unterscheidbar.
+                                    if (version === status.running_version && revision && status.running_revision
+                                            && revision !== status.running_revision)
+                                        return version + " · " + revision.slice(0, 8)
+                                    return version
+                                }
+
                                 SettingLabel {
                                     width: parent.width
                                     title: "Updates"
                                     help: "Die App sucht beim Start nach Updates. Wenn eine neue Version verfügbar ist, installiert sie diese über „Jetzt aktualisieren“ und startet neu."
                                 }
                                 Column {
-                                    visible: !!updateCard.status.running_revision || !!updateCard.status.target_revision
+                                    visible: !!updateCard.status.running_version
+                                             || !!updateCard.status.running_revision || !!updateCard.status.target_revision
                                     width: parent.width
                                     spacing: 4
                                     Text {
                                         objectName: "updateRunningRevision"
-                                        visible: !!updateCard.status.running_revision
+                                        visible: !!updateCard.status.running_version || !!updateCard.status.running_revision
                                         width: parent.width
-                                        text: "Laufende Version: " + (updateCard.status.running_revision || "").slice(0, 8)
+                                        text: "Laufende Version: " + updateCard.versionLabel(
+                                                  updateCard.status.running_version, updateCard.status.running_revision)
                                         textFormat: Text.PlainText
                                         color: window.foreground; font.pixelSize: 12
                                         wrapMode: Text.Wrap
@@ -914,7 +926,8 @@ ApplicationWindow {
                                         visible: !!updateCard.status.running_revision && !!updateCard.status.local_revision
                                                  && updateCard.status.running_revision !== updateCard.status.local_revision
                                         width: parent.width
-                                        text: "Version auf der Festplatte: " + (updateCard.status.local_revision || "").slice(0, 8)
+                                        text: "Version auf der Festplatte: " + updateCard.versionLabel(
+                                                  updateCard.status.local_version, updateCard.status.local_revision)
                                         textFormat: Text.PlainText
                                         color: window.muted; font.pixelSize: 11
                                         wrapMode: Text.Wrap
@@ -924,7 +937,8 @@ ApplicationWindow {
                                         visible: !!updateCard.status.target_revision
                                                  && updateCard.status.target_revision !== updateCard.status.local_revision
                                         width: parent.width
-                                        text: "Version auf GitHub: " + (updateCard.status.target_revision || "").slice(0, 8)
+                                        text: "Version auf GitHub: " + updateCard.versionLabel(
+                                                  updateCard.status.target_version, updateCard.status.target_revision)
                                               + (updateCard.status.branch ? " · " + updateCard.status.branch : "")
                                         textFormat: Text.PlainText
                                         color: window.muted; font.pixelSize: 11

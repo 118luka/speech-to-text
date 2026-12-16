@@ -615,7 +615,12 @@ class Backend(QObject):
 
     @Slot(result="QVariantMap")
     def update_status(self):
-        return {**self._update_status, "install_result": self._install_result}
+        return {
+            "running_version": self.updater.running_version,
+            "running_revision": self.updater.running_revision,
+            **self._update_status,
+            "install_result": self._install_result,
+        }
 
     @Slot(result=bool)
     def open_update_help_in_codex(self):

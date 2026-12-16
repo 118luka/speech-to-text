@@ -19,6 +19,7 @@ class UpdateManagerTests(unittest.TestCase):
         self.installation = root / "app"
         self.git(root, "init", "--bare", "--initial-branch=main", str(self.remote))
         self.git(root, "init", "--initial-branch=main", str(self.writer))
+        (self.writer / "VERSION").write_text("1.1\n", encoding="utf-8")
         self.write_commit(self.writer, "Initial version")
         self.git(self.writer, "push", str(self.remote), "main")
         self.git(root, "clone", "--quiet", str(self.remote), str(self.installation))
@@ -31,11 +32,13 @@ class UpdateManagerTests(unittest.TestCase):
 
     def write_commit(self, directory, subject):
         (directory / "app.txt").write_text(subject, encoding="utf-8")
-        self.git(directory, "add", "app.txt")
+        self.git(directory, "add", "app.txt", "VERSION")
         self.git(directory, "commit", "--no-gpg-sign", "-m", subject)
         return self.git(directory, "rev-parse", "HEAD")
 
-    def publish(self, subject):
+    def publish(self, subject, version=None):
+        if version:
+            (self.writer / "VERSION").write_text(f"{version}\n", encoding="utf-8")
         target = self.write_commit(self.writer, subject)
         self.git(self.writer, "push", str(self.remote), "main")
         return target
@@ -47,11 +50,13 @@ class UpdateManagerTests(unittest.TestCase):
             self.installation, "config", "remote.origin.fetch",
             "+refs/heads/unrelated:refs/remotes/origin/unrelated",
         )
-        target = self.publish("Fix taskbar icon")
+        target = self.publish("Fix taskbar icon", "1.12")
         result = manager.check()
         self.assertEqual(result["state"], "available", result)
         self.assertEqual(result["local_revision"], original)
         self.assertEqual(result["target_revision"], target)
+        self.assertEqual(result["running_version"], "1.1")
+        self.assertEqual(result["target_version"], "1.12")
         self.assertEqual(result["changes"], ["Fix taskbar icon"])
         self.assertEqual(self.git(self.installation, "rev-parse", "origin/main"), original)
         self.assertEqual(self.git(self.installation, "rev-parse", "HEAD"), original)
@@ -61,7 +66,11 @@ class UpdateManagerTests(unittest.TestCase):
         self.assertEqual(result["state"], "restart_required", result)
         self.assertEqual(result["running_revision"], original)
         self.assertEqual(result["local_revision"], target)
-        self.assertEqual(UpdateManager(self.installation).check()["state"], "current")
+        self.assertEqual(result["running_version"], "1.1")
+        self.assertEqual(result["local_version"], "1.12")
+        restarted = UpdateManager(self.installation).check()
+        self.assertEqual(restarted["state"], "current")
+        self.assertEqual(restarted["running_version"], "1.12")
 
     def test_distinguishes_unpublished_and_diverged_histories(self):
         manager = UpdateManager(self.installation)

@@ -1,4 +1,4 @@
-"""Kleine Startlogik für die von einem Update vorbereitete Python-Umgebung."""
+"""Lokale Versions- und Startinformationen für App und Updater."""
 
 import json
 import msvcrt
@@ -9,6 +9,18 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 UPDATE_DIR = ROOT / ".stt-update"
+
+
+def parse_version(text: str) -> str:
+    value = text.strip()
+    return value if re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value) else ""
+
+
+def read_version(root: Path = ROOT) -> str:
+    try:
+        return parse_version((root / "VERSION").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError):
+        return ""
 
 
 def use_update_dependencies():

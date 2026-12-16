@@ -11,6 +11,8 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
+from update_runtime import parse_version, read_version
+
 
 ROOT = Path(__file__).parent.resolve()
 REVISION = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -53,6 +55,7 @@ def _display_source(address: str) -> str:
 class UpdateManager:
     def __init__(self, root: Path = ROOT):
         self.root = root.resolve()
+        self.running_version = read_version(self.root)
         self.running_revision = ""
         if (self.root / ".git").exists() and shutil.which("git"):
             try:
@@ -77,6 +80,9 @@ class UpdateManager:
             "running_revision": self.running_revision,
             "local_revision": "",
             "target_revision": "",
+            "running_version": self.running_version,
+            "local_version": read_version(self.root),
+            "target_version": "",
             "branch": "main",
             "checked_out_branch": "",
             "source": "",
@@ -93,9 +99,9 @@ class UpdateManager:
                     f"Update-Quelle: {result['source'] or 'unbekannt'}",
                     f"Update-Zweig: {result['branch']}",
                     f"Geöffneter Zweig: {result['checked_out_branch'] or 'unbekannt'}",
-                    f"Laufender Stand: {result['running_revision'] or 'unbekannt'}",
-                    f"Lokaler Stand: {result['local_revision'] or 'unbekannt'}",
-                    f"Verfügbarer Stand: {result['target_revision'] or 'unbekannt'}",
+                    f"Laufender Stand: {describe_version(result['running_version'], result['running_revision'])}",
+                    f"Lokaler Stand: {describe_version(result['local_version'], result['local_revision'])}",
+                    f"Verfügbarer Stand: {describe_version(result['target_version'], result['target_revision'])}",
                     f"Status: {message}",
                 )),
             }
@@ -173,9 +179,14 @@ class UpdateManager:
                 return finish("error", "Der frisch geladene Update-Stand konnte nicht gelesen werden.")
             result["target_revision"] = target
             if local == target:
+                result["target_version"] = result["local_version"]
                 if self.running_revision and self.running_revision != local:
                     return finish("restart_required", "Der neue Stand liegt bereits auf der Festplatte. Starte die App neu.")
                 return finish("current", "Auf dem neuesten Stand.")
+
+            version = _run_git(self.root, "show", f"{target}:VERSION")
+            if version.returncode == 0:
+                result["target_version"] = parse_version(version.stdout)
 
             distance = _run_git(self.root, "rev-list", "--left-right", "--count", f"{local}...{target}")
             counts = distance.stdout.split()
@@ -217,6 +228,12 @@ class UpdateManager:
         except OSError:
             return False
         return True
+
+
+def describe_version(version: str, revision: str) -> str:
+    if version and revision:
+        return f"{version} ({revision})"
+    return version or revision or "unbekannt"
 
 
 def _fetch_failure(detail: str) -> tuple[str, str]:

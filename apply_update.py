@@ -17,6 +17,8 @@ import tempfile
 import time
 import uuid
 
+from update_runtime import read_version
+
 
 STATE_DIR = ".stt-update"
 DEPENDENCIES = "dependencies.json"
@@ -231,7 +233,8 @@ def install(root: Path, state: Path, branch: str, old: str, target: str) -> int:
             manifest_written = True
         child = launch(root, ready)
         wait_until_ready(child, ready)
-        report(root, state, "success", f"Update auf {target[:7]} installiert.", transaction=ready.name)
+        version = read_version(root) or f"Commit {target[:7]}"
+        report(root, state, "success", f"Update auf {version} installiert.", transaction=ready.name)
     except Exception as error:
         message = error_message(error)
         try:

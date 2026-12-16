@@ -24,11 +24,13 @@ class ApplyUpdateTest(unittest.TestCase):
         (cls.fixture / ".gitignore").write_text("/.stt-update/\n/stt-update.log\n/settings.json\n", encoding="utf-8")
         app = cls.fixture / "stt_qt.py"
         app.write_text("version = 'old'\n", encoding="utf-8")
+        (cls.fixture / "VERSION").write_text("1.12\n", encoding="utf-8")
         git("add", ".")
         git("commit", "-m", "Original version")
         cls.old = git("rev-parse", "HEAD")
         git("switch", "-c", "candidate")
         app.write_text("version = 'new'\n", encoding="utf-8")
+        (cls.fixture / "VERSION").write_text("2.0\n", encoding="utf-8")
         git("commit", "-am", "New version")
         cls.target = git("rev-parse", "HEAD")
         git("switch", "main")
@@ -71,6 +73,7 @@ class ApplyUpdateTest(unittest.TestCase):
             self.assertEqual(self.install(), 0)
         launch.assert_called_once()
         self.assertEqual(self.result()["state"], "success")
+        self.assertEqual(self.result()["message"], "Update auf 2.0 installiert.")
         self.assertEqual(self.result()["transaction"], launch.call_args.args[1].name)
 
     def test_failed_start_restores_code_and_packages_and_relaunches_previous_version(self):
