@@ -19,7 +19,7 @@ ApplicationWindow {
     property string mode: "ready"
     property string statusMessage: ""
     property string latestTranscript: ""
-    property var waveHeights: [8, 15, 27, 16, 23, 9]
+    property var waveHeights: [4, 4, 4, 4, 4, 4]
     readonly property color foreground: "#f5f5f5"
     readonly property color muted: "#a6a6a6"
     readonly property color surface: "#151515"
@@ -125,6 +125,201 @@ ApplicationWindow {
                 Image { source: navigation.iconSource; width: 16; height: 16; anchors.verticalCenter: parent.verticalCenter }
                 Text { text: navigation.text; color: window.foreground; font: navigation.font; anchors.verticalCenter: parent.verticalCenter }
             }
+        }
+    }
+
+    component SettingsCard: Rectangle {
+        id: card
+        property string title
+        default property alias entries: entriesColumn.data
+        width: parent.width
+        implicitHeight: entriesColumn.implicitHeight + 28
+        radius: 16
+        color: window.surface
+        border.color: "#2b2b2b"
+
+        Column {
+            id: entriesColumn
+            x: 14; y: 14; width: card.width - 28
+            spacing: 9
+            Text {
+                text: card.title
+                color: window.muted
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.6
+            }
+        }
+    }
+
+    component SettingLabel: Item {
+        id: label
+        property string title
+        property string help
+        implicitHeight: Math.max(titleText.height, info.height)
+
+        Text {
+            id: titleText
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, Math.max(0, parent.width - info.width - 6))
+            text: label.title
+            color: window.foreground
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+            wrapMode: Text.Wrap
+        }
+
+        Button {
+            id: info
+            objectName: "settingInfo"
+            anchors.left: titleText.right; anchors.leftMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            width: 20; height: 20
+            text: "i"
+            checkable: true
+            hoverEnabled: true
+            Accessible.name: "Info zu " + label.title
+            Accessible.description: label.help
+            Keys.onShortcutOverride: function(event) {
+                if (event.key === Qt.Key_Escape && info.checked)
+                    event.accepted = true
+            }
+            Keys.onEscapePressed: info.checked = false
+            background: Rectangle {
+                anchors.centerIn: parent
+                width: 16; height: 16; radius: 8
+                color: info.hovered || info.checked ? "#363636" : "transparent"
+                border.color: info.visualFocus ? window.foreground : "#656565"
+            }
+            contentItem: Text {
+                text: info.text
+                color: info.hovered || info.checked ? window.foreground : window.muted
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+            ToolTip {
+                objectName: "settingInfoTip"
+                text: label.help
+                visible: info.visible && (info.hovered || info.checked)
+                delay: info.checked ? 0 : 350
+                timeout: -1
+                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                margins: 10
+                padding: 10
+                width: Math.min(260, window.width - 20)
+                x: -width / 2 + info.width / 2
+                y: info.height + 5
+                onClosed: info.checked = false
+                background: Rectangle { radius: 10; color: "#292929"; border.color: "#515151" }
+                contentItem: Text {
+                    text: label.help
+                    color: window.foreground
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+            }
+        }
+    }
+
+    component SettingRow: RowLayout {
+        id: setting
+        property alias title: rowLabel.title
+        property alias help: rowLabel.help
+        width: parent.width
+        spacing: 10
+        SettingLabel { id: rowLabel; Layout.fillWidth: true }
+    }
+
+    component SettingSwitch: Switch {
+        id: toggle
+        implicitWidth: 42; implicitHeight: 34
+        padding: 0
+        hoverEnabled: true
+        contentItem: Item {}
+        indicator: Rectangle {
+            width: 42; height: 24; radius: 12
+            y: (toggle.height - height) / 2
+            color: toggle.checked ? "#dcdcdc" : toggle.hovered ? "#3a3a3a" : "#292929"
+            border.color: toggle.visualFocus ? "#f5f5f5" : toggle.checked ? "#dcdcdc" : "#515151"
+            Rectangle {
+                x: toggle.checked ? 21 : 4
+                anchors.verticalCenter: parent.verticalCenter
+                width: 16; height: 16; radius: 8
+                color: toggle.checked ? "#181818" : "#a8a8a8"
+                Behavior on x { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+            }
+        }
+    }
+
+    component SettingsSelect: ComboBox {
+        id: select
+        implicitWidth: 134; implicitHeight: 34
+        leftPadding: 10; rightPadding: 26
+        hoverEnabled: true
+        font.family: "Segoe UI"
+        font.pixelSize: 12
+        indicator: Image {
+            width: 14; height: 14
+            x: select.width - width - 9; y: (select.height - height) / 2
+            rotation: select.popup.visible ? 90 : -90
+            source: "icons/chevron-left.svg"
+        }
+        background: Rectangle {
+            radius: 9
+            color: select.hovered || select.popup.visible ? "#282828" : "#1d1d1d"
+            border.color: select.visualFocus || select.popup.visible ? "#818181" : "#404040"
+        }
+        contentItem: Text {
+            text: select.displayText
+            font: select.font
+            color: window.foreground
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        delegate: ItemDelegate {
+            id: option
+            required property int index
+            required property string modelData
+            width: ListView.view.width
+            implicitHeight: 34
+            highlighted: select.highlightedIndex === index
+            contentItem: RowLayout {
+                spacing: 6
+                Text {
+                    Layout.fillWidth: true
+                    text: option.modelData
+                    font: select.font
+                    color: window.foreground
+                    elide: Text.ElideRight
+                }
+                Image {
+                    visible: select.currentIndex === option.index
+                    source: "icons/check.svg"
+                    Layout.preferredWidth: 14; Layout.preferredHeight: 14
+                }
+            }
+            background: Rectangle {
+                radius: 6
+                color: option.highlighted || option.hovered ? "#353535" : "transparent"
+            }
+        }
+        popup: Popup {
+            objectName: "settingsSelectPopup"
+            y: select.height + 4
+            width: select.width
+            padding: 4
+            margins: 10
+            implicitHeight: contentItem.implicitHeight + topPadding + bottomPadding
+            contentItem: ListView {
+                objectName: "settingsSelectOptions"
+                clip: true
+                implicitHeight: contentHeight
+                model: select.popup.visible ? select.delegateModel : null
+                currentIndex: select.highlightedIndex
+            }
+            background: Rectangle { radius: 10; color: "#242424"; border.color: "#505050" }
         }
     }
 
@@ -252,6 +447,7 @@ ApplicationWindow {
                                 }
                             }
                             Row {
+                                objectName: "recordingWaveform"
                                 anchors.centerIn: parent; spacing: 4; height: 34
                                 visible: window.recording && window.mode !== "microphone_warning"
                                 Repeater {
@@ -536,74 +732,200 @@ ApplicationWindow {
                                 Rectangle { width: pageContent.width; height: 48; radius: 12; color: "#151515"; Text { anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.leftMargin: 15; text: modelData.spoken + "  →  " + modelData.written; color: "#e5e5e5"; font.pixelSize: 12 } IconButton { id: deleteRuleButton; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: "Löschen"; iconSource: "icons/x.svg"; onClicked: backend.delete_rule(modelData.spoken); } }
                             }
                         }
-                        Column { visible: window.page === "settings"; width: parent.width; spacing: 12
-                            Text { text: "Transkriptionsmodus"; color: "#b5b5b5"; font.pixelSize: 11 }
-                            ComboBox { id: source; width: parent.width; model: ["Groq (schnell & genau)", "Lokal (Whisper)"]; currentIndex: backend.current_source() === "Lokal (Whisper)" ? 1 : 0; background: Rectangle { radius: 12; color: "#1a1a1a"; border.color: "#393939" } contentItem: Text { leftPadding: 14; text: source.displayText; color: "#eeeeee"; verticalAlignment: Text.AlignVCenter } }
-                            Text { text: "Groq API-Schlüssel"; color: "#b5b5b5"; font.pixelSize: 11 }
-                            TextField { id: apiKey; width: parent.width; text: backend.current_api_key(); echoMode: TextInput.Password; placeholderText: "Schlüssel einfügen"; color: "#eeeeee"; placeholderTextColor: "#868686"; background: Rectangle { radius: 12; color: "#1a1a1a"; border.color: "#393939" } }
-                            MonoButton { primary: true; id: saveButton; text: "Speichern"; width: parent.width; onClicked: backend.save_settings(source.currentText, apiKey.text); }
-                            Text { text: "Der Schlüssel bleibt nur auf diesem PC."; color: "#949494"; font.pixelSize: 10 }
-                            Text {
-                                width: parent.width; wrapMode: Text.WordWrap
-                                visible: source.currentIndex === 0
-                                text: "Bei längeren Diktaten sendet Groq-Transkription fertige Audioabschnitte schon während der Aufnahme. Auffällige Textstellen können automatisch für dieses Diktat korrigiert werden."
-                                color: window.muted; font.pixelSize: 11
+                        Column {
+                            id: settingsPage
+                            objectName: "settingsPage"
+                            visible: window.page === "settings"
+                            width: parent.width
+                            spacing: 12
+
+                            SettingsCard {
+                                title: "Diktat"
+                                SettingRow {
+                                    title: "Sprache in Text umwandeln"
+                                    help: "Groq verarbeitet dein Diktat online und kann längere Aufnahmen schon während des Sprechens in Abschnitten senden. Whisper verarbeitet alles auf diesem PC."
+                                    SettingsSelect {
+                                        id: source
+                                        objectName: "transcriptionMode"
+                                        Accessible.name: "Sprache in Text umwandeln"
+                                        model: ["Online · Groq", "Lokal · Whisper"]
+                                        property var sources: ["Groq (schnell & genau)", "Lokal (Whisper)"]
+                                        currentIndex: backend.current_source() === sources[1] ? 1 : 0
+                                    }
+                                }
+
+                                Column {
+                                    width: parent.width
+                                    spacing: 6
+                                    visible: source.currentIndex === 0
+                                    SettingLabel {
+                                        width: parent.width
+                                        title: "Groq API-Schlüssel"
+                                        help: "Den Schlüssel brauchst du für Online-Diktate mit Groq. Die App speichert ihn auf diesem PC."
+                                    }
+                                    TextField {
+                                        id: apiKey
+                                        width: parent.width; height: 36
+                                        text: backend.current_api_key()
+                                        echoMode: TextInput.Password
+                                        Accessible.name: "Groq API-Schlüssel"
+                                        placeholderText: "Schlüssel einfügen"
+                                        color: window.foreground; placeholderTextColor: window.muted
+                                        leftPadding: 10; rightPadding: 10
+                                        background: Rectangle {
+                                            radius: 9; color: "#1d1d1d"
+                                            border.color: apiKey.activeFocus ? "#818181" : "#404040"
+                                        }
+                                    }
+                                }
+
+                                MonoButton {
+                                    text: "Diktatmodus und Schlüssel speichern"
+                                    width: parent.width; height: 34
+                                    onClicked: backend.save_settings(source.sources[source.currentIndex], apiKey.text)
+                                }
+                                SettingRow {
+                                    title: "Selbstverbesserung aktivieren"
+                                    help: "Bis zu 90 Sekunden nach dem Diktat kann die App deine Korrekturen im aktiven Textfeld erkennen und daraus Wortregeln vorschlagen. Du bestätigst jede Regel selbst."
+                                    SettingSwitch {
+                                        objectName: "learningSwitch"
+                                        Accessible.name: "Selbstverbesserung aktivieren"
+                                        checked: backend.learning_enabled()
+                                        onToggled: backend.set_learning_enabled(checked)
+                                    }
+                                }
                             }
-                            Rectangle { width: parent.width; height: 1; color: "#383838" }
-                            Text { text: "Widget und Verlauf"; color: "#e3e3e3"; font.pixelSize: 13; font.bold: true }
-                            Text { text: "Widget-Form"; color: window.muted; font.pixelSize: 11 }
-                            ComboBox {
-                                id: widgetStyle; objectName: "widgetStyle"
-                                width: parent.width; model: ["Version 1 · Kompakt", "Version 2 · Kapsel"]
-                                currentIndex: backend.widget_style() - 1
-                                onActivated: backend.set_widget_style(currentIndex + 1)
-                                background: Rectangle { radius: 12; color: "#1a1a1a"; border.color: "#393939" }
-                                contentItem: Text { leftPadding: 14; text: widgetStyle.displayText; color: window.foreground; verticalAlignment: Text.AlignVCenter }
+
+                            SettingsCard {
+                                title: "Ton beim Diktieren"
+                                SettingRow {
+                                    title: "PC-Ton beim Sprechen"
+                                    help: "Die App kann den PC-Ton während der Aufnahme leiser oder stumm stellen. Danach stellt sie die vorherige Lautstärke wieder her."
+                                    SettingsSelect {
+                                        id: audioDuckMode
+                                        objectName: "audioDuckMode"
+                                        Accessible.name: "PC-Ton beim Sprechen"
+                                        model: ["Unverändert", "Leiser · 30 %", "Leiser · 20 %", "Stumm"]
+                                        property var modes: ["Aus", "Leiser – 30 %", "Leiser – 20 %", "Stumm"]
+                                        currentIndex: Math.max(0, modes.indexOf(backend.audio_duck_mode()))
+                                        onActivated: backend.set_audio_duck_mode(modes[currentIndex])
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "Musik beim Sprechen automatisch pausieren"
+                                    help: "Pausiert Musik und Videos zu Beginn der Aufnahme und setzt sie danach fort. Das klappt mit Apps und Browsern, die sich über die Windows-Mediensteuerung bedienen lassen."
+                                    SettingSwitch {
+                                        id: mediaPauseSwitch
+                                        objectName: "mediaPauseSwitch"
+                                        Accessible.name: "Musik beim Sprechen automatisch pausieren"
+                                        checked: backend.media_pause_enabled()
+                                        onToggled: backend.set_media_pause_enabled(checked)
+                                    }
+                                }
                             }
-                            Text { text: "Audioaufnahmen löschen nach"; color: window.muted; font.pixelSize: 11 }
-                            ComboBox {
-                                id: audioRetention; objectName: "audioRetention"
-                                width: parent.width; model: ["1 Tag", "7 Tagen", "4 Wochen"]
-                                property var days: [1, 7, 28]
-                                currentIndex: days.indexOf(backend.audio_retention_days())
-                                onActivated: backend.set_audio_retention_days(days[currentIndex])
-                                background: Rectangle { radius: 12; color: "#1a1a1a"; border.color: "#393939" }
-                                contentItem: Text { leftPadding: 14; text: audioRetention.displayText; color: window.foreground; verticalAlignment: Text.AlignVCenter }
+
+                            SettingsCard {
+                                title: "Start und Widget"
+                                SettingRow {
+                                    title: "Beim PC-Start automatisch öffnen"
+                                    help: "Nach deiner Windows-Anmeldung startet die App minimiert. Das kleine Widget erscheint unten rechts."
+                                    SettingSwitch {
+                                        id: autostartSwitch
+                                        objectName: "autostartSwitch"
+                                        Accessible.name: "Beim PC-Start automatisch öffnen"
+                                        checked: backend.autostart_enabled()
+                                        onToggled: {
+                                            autostartError.visible = !backend.set_autostart_enabled(checked)
+                                            if (autostartError.visible)
+                                                checked = backend.autostart_enabled()
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    id: autostartError
+                                    visible: false; width: parent.width
+                                    wrapMode: Text.WordWrap
+                                    text: "Der Windows-Autostart konnte nicht geändert werden."
+                                    color: "#ffb5b5"; font.pixelSize: 11
+                                }
+
+                                SettingRow {
+                                    title: "Form des Widgets"
+                                    help: "Wähle die Form der kleinen Anzeige, die beim Wechsel zu einem anderen Fenster oder beim Minimieren erscheint."
+                                    SettingsSelect {
+                                        objectName: "widgetStyle"
+                                        Accessible.name: "Form des Widgets"
+                                        model: ["Kompakt", "Kapsel"]
+                                        currentIndex: backend.widget_style() - 1
+                                        onActivated: backend.set_widget_style(currentIndex + 1)
+                                    }
+                                }
                             }
-                            Text { width: parent.width; wrapMode: Text.WordWrap; text: "Transkripte bleiben im Verlauf erhalten."; color: window.muted; font.pixelSize: 11 }
-                            Rectangle { width: parent.width; height: 1; color: "#383838" }
-                            Text { text: "Audio während der Aufnahme"; color: "#e3e3e3"; font.pixelSize: 13; font.bold: true }
-                            ComboBox {
-                                id: audioDuckMode; width: parent.width
-                                model: ["Aus", "Leiser – 30 %", "Leiser – 20 %", "Stumm"]
-                                currentIndex: Math.max(0, model.indexOf(backend.audio_duck_mode()))
-                                onActivated: backend.set_audio_duck_mode(currentText)
-                                background: Rectangle { radius: 12; color: "#1a1a1a"; border.color: "#393939" }
-                                contentItem: Text { leftPadding: 14; text: audioDuckMode.displayText; color: "#eeeeee"; verticalAlignment: Text.AlignVCenter }
+
+                            SettingsCard {
+                                title: "Verlauf"
+                                SettingRow {
+                                    title: "Aufnahmen löschen nach"
+                                    help: "Nur die gespeicherten Audiodateien werden gelöscht. Die transkribierten Texte bleiben im Verlauf erhalten."
+                                    SettingsSelect {
+                                        id: audioRetention
+                                        objectName: "audioRetention"
+                                        Accessible.name: "Aufnahmen löschen nach"
+                                        model: ["1 Tag", "7 Tagen", "4 Wochen"]
+                                        property var days: [1, 7, 28]
+                                        currentIndex: days.indexOf(backend.audio_retention_days())
+                                        onActivated: backend.set_audio_retention_days(days[currentIndex])
+                                    }
+                                }
                             }
-                            Text { width: parent.width; text: "Aus lässt die Lautstärke unverändert. „Leiser“ senkt die aktuelle Windows-Lautstärke nur während des Diktats; danach wird exakt der vorherige Wert wiederhergestellt."; color: "#949494"; font.pixelSize: 10; wrapMode: Text.WordWrap }
-                            Rectangle { width: parent.width; height: 1; color: "#383838" }
-                            Rectangle { width: parent.width; height: 52; radius: 12; color: "#151515"; border.color: "#393939"
-                                Text { anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter; text: "Aus Korrekturen lernen"; color: "#e3e3e3"; font.pixelSize: 13; font.bold: true }
-                                MonoButton { id: learningSwitch; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: 76; height: 30; checkable: true; checked: backend.learning_enabled(); text: checked ? "AN" : "AUS"; onToggled: backend.set_learning_enabled(checked); }
-                            }
-                            Text { width: parent.width; text: "Nach einem Diktat prüft die App höchstens 90 Sekunden lang Änderungen im aktiven Textfeld. Sie speichert nichts automatisch – jede Regel muss von dir bestätigt werden."; color: "#949494"; font.pixelSize: 10; wrapMode: Text.WordWrap }
-                            Rectangle { width: parent.width; height: 1; color: "#383838" }
-                            Rectangle { width: parent.width; height: 52; radius: 12; color: "#151515"; border.color: "#393939"
-                                Text { anchors.left: parent.left; anchors.leftMargin: 14; anchors.right: mediaPauseSwitch.left; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; text: "Wiedergabe beim Diktieren pausieren"; color: "#e3e3e3"; font.pixelSize: 13; font.bold: true; elide: Text.ElideRight }
-                                MonoButton { id: mediaPauseSwitch; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: 76; height: 30; checkable: true; checked: backend.media_pause_enabled(); text: checked ? "AN" : "AUS"; onToggled: backend.set_media_pause_enabled(checked); }
-                            }
-                            Text { width: parent.width; text: "Pausiert Musik oder Videos beim Start der Aufnahme und setzt dieselbe Wiedergabe beim Stoppen fort. Funktioniert mit Apps, die die Windows-Mediensteuerung unterstützen, z. B. Spotify oder Browser-Tabs."; color: "#949494"; font.pixelSize: 10; wrapMode: Text.WordWrap }
-                            Rectangle { width: parent.width; height: 1; color: "#383838" }
-                            Text { text: "App-Updates"; color: "#e3e3e3"; font.pixelSize: 13; font.bold: true }
-                            Text { width: parent.width; text: window.updateStatus.message || "Update-Status wird geprüft …"; color: window.updateStatus.state === "available" ? "#bfbfbf" : window.updateStatus.state === "local_newer" ? "#cacaca" : "#949494"; font.pixelSize: 10; wrapMode: Text.WordWrap }
-                            Row { spacing: 8
-                                MonoButton { id: checkUpdatesButton; text: "Nach Updates suchen"; height: 34; onClicked: backend.check_for_updates(); }
-                                MonoButton { primary: true; id: installUpdateButton; text: "Jetzt aktualisieren"; height: 34; visible: window.updateStatus.state === "available"; onClicked: backend.install_update(); }
-                            }
-                            MonoButton {
-                                id: restartSetupButton; text: "Einrichtung erneut öffnen"; width: parent.width; height: 34
-                                onClicked: { window.setupStep = 0; window.page = "onboarding" }
+
+                            SettingsCard {
+                                title: "App"
+                                SettingLabel {
+                                    width: parent.width
+                                    title: "Updates"
+                                    help: "Die App sucht beim Start nach Updates. Wenn eine neue Version verfügbar ist, installiert sie diese über „Jetzt aktualisieren“ und startet neu."
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: {
+                                        switch (window.updateStatus.state) {
+                                        case "checking": return "Suche nach Updates …"
+                                        case "current": return "Auf dem neuesten Stand"
+                                        case "available": return "Neue Version verfügbar"
+                                        default: return window.updateStatus.message || "Update-Status wird geprüft …"
+                                        }
+                                    }
+                                    color: window.muted; font.pixelSize: 11
+                                    wrapMode: Text.WordWrap
+                                }
+                                Flow {
+                                    width: parent.width; spacing: 8
+                                    MonoButton {
+                                        text: "Nach Updates suchen"
+                                        height: 34
+                                        enabled: window.updateStatus.state !== "checking"
+                                        onClicked: backend.check_for_updates()
+                                    }
+                                    MonoButton {
+                                        primary: true
+                                        text: "Jetzt aktualisieren"
+                                        height: 34
+                                        visible: window.updateStatus.state === "available"
+                                        onClicked: backend.install_update()
+                                    }
+                                }
+                                SettingRow {
+                                    title: "Ersteinrichtung"
+                                    help: "Öffnet den Assistenten für den ersten Start erneut."
+                                    MonoButton {
+                                        text: "Öffnen"
+                                        height: 34
+                                        onClicked: { window.setupStep = 0; window.page = "onboarding" }
+                                    }
+                                }
                             }
                         }
                     }

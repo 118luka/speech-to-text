@@ -10,12 +10,14 @@ import json
 import re
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unicodedata
 import wave
+import winreg
 from ctypes import wintypes
 from pathlib import Path
 
@@ -40,34 +42,12 @@ GROQ_CHUNK_SECONDS = 180
 # Deutlich unter dem 25-MB-Upload-Limit, damit Multipart-Overhead nicht stört.
 GROQ_CHUNK_MAX_BYTES = 20 * 1024 * 1024
 HISTORY_PAGE_SIZE = 3
+AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_VALUE = "Speech to Text"
 
 
 class NoSpeechDetected(RuntimeError):
     pass
-
-
-def _desktop_is_foreground():
-    user32 = ctypes.windll.user32
-    user32.GetForegroundWindow.restype = wintypes.HWND
-    user32.GetShellWindow.restype = wintypes.HWND
-    foreground = user32.GetForegroundWindow()
-    desktop = user32.GetShellWindow()
-    if not foreground or not desktop:
-        return False
-    if foreground == desktop:
-        return True
-
-    # Explorer kann die Desktop-Ansicht auch in einem WorkerW hosten.
-    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-    name = ctypes.create_unicode_buffer(32)
-    if not user32.GetClassNameW(foreground, name, len(name)) or name.value != "WorkerW":
-        return False
-    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    desktop_pid = wintypes.DWORD()
-    foreground_pid = wintypes.DWORD()
-    user32.GetWindowThreadProcessId(desktop, ctypes.byref(desktop_pid))
-    user32.GetWindowThreadProcessId(foreground, ctypes.byref(foreground_pid))
-    return bool(desktop_pid.value and desktop_pid.value == foreground_pid.value)
 
 
 class MediaPlaybackController:
@@ -159,7 +139,7 @@ class WidgetBubble(QWidget):
 
 
 class StatusOrb(QWidget):
-    """Nicht aktivierende Werkzeugpalette, sichtbar bei minimierter App."""
+    """Nicht aktivierende Werkzeugpalette, sichtbar neben anderen Fenstern."""
 
     HOLD_MS = 320
     POSITION_KEY = "widget/position"
@@ -178,6 +158,10 @@ class StatusOrb(QWidget):
         }
         self._visual_timer = QTimer(self, interval=50)
         self._visual_timer.timeout.connect(self._animate)
+        self._wave_heights = [4] * 6
+        self._wave_start = self._wave_target = self._wave_heights
+        self._wave_animation = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=65)
+        self._wave_animation.valueChanged.connect(self._display_wave_levels)
         self._hold_timer = QTimer(self, singleShot=True, interval=self.HOLD_MS)
         self._hold_timer.timeout.connect(self._begin_drag)
         self._placement = QSettings("Speech to Text", "Speech to Text")
@@ -275,18 +259,18 @@ class StatusOrb(QWidget):
         popup.move(left, max(area.top(), min(y, area.bottom() + 1 - popup.height())))
         popup.update()
 
-    def set_minimized(self, minimized):
-        if minimized:
+    def set_shown(self, shown):
+        if shown:
             if not self.isVisible() or self.isMinimized():
                 self._restore_position()
         else:
             self.error_popup.hide()
-        if minimized and self.isMinimized():
+        if shown and self.isMinimized():
             self.showNormal()
         else:
-            self.setVisible(minimized)
+            self.setVisible(shown)
         self.set_mode(self.mode)
-        if minimized and self.backend.retry_notice and not self.error_popup.isVisible():
+        if shown and self.backend.retry_notice and not self.error_popup.isVisible():
             self._show_retry_notice(self.backend.retry_notice)
 
     def _restore_position(self):
@@ -312,17 +296,39 @@ class StatusOrb(QWidget):
             self._position_error_popup()
 
     def set_mode(self, mode: str):
+        was_recording = self.mode == "recording" and self._visual_timer.isActive()
         self.mode = mode
         if mode == "recording":
             self.error_popup.hide()
         if self.isVisible() and mode in {"recording", "working"}:
-            self._visual_timer.start()
+            if mode == "recording" and not was_recording:
+                self._wave_heights = self.backend.waveform_levels()
+                self._wave_target = self._wave_heights
+            if not self._visual_timer.isActive():
+                self._visual_timer.start()
         else:
             self._visual_timer.stop()
+        if not self.isVisible() or mode != "recording":
+            self._wave_animation.stop()
         self.update()
 
     def _animate(self):
-        self._icon_angle = (self._icon_angle + 18) % 360
+        if self.mode == "recording":
+            levels = self.backend.waveform_levels()
+            if levels != self._wave_target:
+                self._wave_animation.stop()
+                self._wave_start = self._wave_heights
+                self._wave_target = levels
+                self._wave_animation.start()
+        else:
+            self._icon_angle = (self._icon_angle + 18) % 360
+            self.update()
+
+    def _display_wave_levels(self, progress):
+        self._wave_heights = [
+            start + (target - start) * progress
+            for start, target in zip(self._wave_start, self._wave_target)
+        ]
         self.update()
 
     def enterEvent(self, event):
@@ -379,6 +385,8 @@ class StatusOrb(QWidget):
             self.backend.show_maximized()
 
     def hideEvent(self, event):
+        self._visual_timer.stop()
+        self._wave_animation.stop()
         self._reset_press()
         super().hideEvent(event)
 
@@ -399,10 +407,12 @@ class StatusOrb(QWidget):
         center_x, center_y = self.width() // 2, self.height() // 2
 
         if self.mode == "recording":
-            painter.setPen(QPen(QColor("#f5f5f5"), 2, Qt.SolidLine, Qt.RoundCap))
-            for index, height in enumerate(self.backend.waveform_levels()):
-                x = center_x - 13 + index * 5.2
-                painter.drawLine(int(x), center_y - height // 2, int(x), center_y + height // 2)
+            # Dieselben sechs abgerundeten Balken wie im Aufnahmebutton (stt.qml).
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#f5f5f5"))
+            for index, height in enumerate(self._wave_heights):
+                x = center_x - 19 + index * 7
+                painter.drawRoundedRect(QRectF(x, center_y - height / 2, 3, height), 1.5, 1.5)
         else:
             painter.translate(center_x, center_y)
             if self.mode == "working":
@@ -464,8 +474,8 @@ class Backend(QObject):
         self._window_positioned = False
         self.window = None
         self.orb = None
-        self._desktop_check = QTimer(self, singleShot=True, interval=80)
-        self._desktop_check.timeout.connect(self._sync_after_focus_change)
+        self._focus_check = QTimer(self, singleShot=True, interval=80)
+        self._focus_check.timeout.connect(self._sync_orb_visibility)
         # Windows zeigt Benachrichtigungen für klassische Desktop-Apps über
         # das System-Tray an. Das Icon entspricht bewusst dem App-Icon und
         # bleibt klein im ausgeblendeten Tray-Bereich, während der Punkt unten
@@ -1242,6 +1252,40 @@ class Backend(QObject):
         self._save()
 
     @Slot(result=bool)
+    def autostart_enabled(self):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY) as key:
+                return bool(winreg.QueryValueEx(key, AUTOSTART_VALUE)[0])
+        except FileNotFoundError:
+            return False
+        except OSError:
+            logger.exception("Windows-Autostart konnte nicht gelesen werden")
+            return False
+
+    @Slot(bool, result=bool)
+    def set_autostart_enabled(self, enabled):
+        try:
+            if enabled:
+                python = Path(sys.executable)
+                pythonw = python.with_name("pythonw.exe")
+                executable = pythonw if pythonw.is_file() else python
+                command = subprocess.list2cmdline([str(executable), str(ROOT / "stt_qt.py")])
+                if len(command) > 260:
+                    return False
+                with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                    winreg.SetValueEx(key, AUTOSTART_VALUE, 0, winreg.REG_SZ, command)
+            else:
+                try:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                        winreg.DeleteValue(key, AUTOSTART_VALUE)
+                except FileNotFoundError:
+                    pass
+        except OSError:
+            logger.exception("Windows-Autostart konnte nicht geändert werden")
+            return False
+        return True
+
+    @Slot(result=bool)
     def media_pause_enabled(self): return self.settings.get("pause_media", False)
 
     @Slot(bool)
@@ -1372,31 +1416,22 @@ class Backend(QObject):
 
     def _on_window_active_changed(self):
         if self.window.isActive():
-            self._desktop_check.stop()
+            self._focus_check.stop()
             self._sync_orb_visibility()
         else:
-            # Windows kann während des Fokuswechsels kurz kein Vordergrundfenster melden.
-            self._desktop_check.start()
-
-    def _sync_after_focus_change(self):
-        if self._closing:
-            return
-        if (self.window.isVisible() and not self.window.isActive()
-                and not (self.window.windowStates() & Qt.WindowMinimized)
-                and _desktop_is_foreground()):
-            self.hide_main()
-        self._sync_orb_visibility()
+            # Kurze Fokuswechsel sollen das Widget nicht aufflackern lassen.
+            self._focus_check.start()
 
     def _sync_orb_visibility(self, *_):
         if self._closing:
             return
-        minimized = self.window.isVisible() and (
-            self.window.visibility() == QWindow.Minimized or bool(self.window.windowStates() & Qt.WindowMinimized)
+        show_orb = self.window.isVisible() and (
+            self.window.visibility() == QWindow.Minimized or not self.window.isActive()
         )
-        if minimized and self.orb is None:
+        if show_orb and self.orb is None:
             self.orb = StatusOrb(self)
         if self.orb:
-            self.orb.set_minimized(minimized)
+            self.orb.set_shown(show_orb)
 
     def _fit_window_on_screen(self, force_center=False):
         """Hält das Fenster innerhalb des nutzbaren Bereichs (inklusive Taskleiste)."""
@@ -1433,9 +1468,9 @@ class Backend(QObject):
         self.media.close()
         try: self._instance_socket.close()
         except Exception: pass
-        self._desktop_check.stop()
+        self._focus_check.stop()
         if self.orb:
-            self.orb.set_minimized(False)
+            self.orb.set_shown(False)
             self.orb.error_popup.close()
             self.orb.close()
         if self.tray: self.tray.hide()
