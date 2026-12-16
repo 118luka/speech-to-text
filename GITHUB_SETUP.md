@@ -20,8 +20,11 @@ Commit liegt.
 Danach reicht ein Push nach `main`: Beim nächsten Öffnen prüft die App den
 Remote-Stand. Unter **Einstellungen → App → Updates** stehen der laufende Stand und
 bei einem verfügbaren Update der Ziel-Commit und die jüngsten Änderungen.
-Über **Details anzeigen → Diagnose kopieren** lassen sich Installationsordner,
-Update-Quelle, Zweig und Status bei einem Problem weitergeben.
+Über **Hilfe in Codex öffnen** startet bei einem Problem ein lokaler Codex-Chat
+mit vorbereitetem Prompt. Der Prompt übernimmt den Update-Status, und du kannst
+ihn vor dem Absenden prüfen. Wenn sich Codex nicht öffnen lässt, liegt der
+Prompt in der Zwischenablage. Unter **Details anzeigen** stehen die technischen
+Angaben weiterhin zur Ansicht.
 
 **Jetzt aktualisieren** installiert den angezeigten Commit und startet die App
 neu. Der Installer prüft, ob die neue Version startet. Falls nicht, versucht er,

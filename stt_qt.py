@@ -20,6 +20,7 @@ import wave
 import winreg
 from ctypes import wintypes
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 from update_runtime import UPDATE_DIR, read_install_result, update_in_progress, use_update_dependencies
 
@@ -616,11 +617,26 @@ class Backend(QObject):
     def update_status(self):
         return {**self._update_status, "install_result": self._install_result}
 
-    @Slot()
-    def copy_update_diagnostics(self):
-        diagnostics = self._update_status.get("diagnostics")
-        if diagnostics:
-            self.app.clipboard().setText(diagnostics)
+    @Slot(result=bool)
+    def open_update_help_in_codex(self):
+        diagnostics = self._update_status.get("diagnostics") or self._update_status.get("message", "")
+        latest_attempt = self._install_result.get("message")
+        if latest_attempt:
+            diagnostics += f"\nLetzter Installationsversuch: {latest_attempt}"
+        prompt = (
+            "Hilf mir, ein Update-Problem mit der Windows-App Speech to Text zu untersuchen.\n"
+            "Prüfe in diesem Projektordner zunächst nur lesend den Git-Zweig, den lokalen Commit, "
+            "die Update-Quelle und bei Bedarf stt-update.log. Erkläre mir die wahrscheinliche Ursache "
+            "und den nächsten sicheren Schritt. Frag mich nach dem beobachteten Verhalten, "
+            "falls die Angaben dafür nicht ausreichen. Ändere erst nach meiner Freigabe etwas. "
+            "Behalte lokale Änderungen und persönliche App-Daten bei und gib keine Zugangsdaten aus.\n\n"
+            f"Update-Status beim Öffnen dieser Anfrage:\n{diagnostics}"
+        )
+        query = urlencode({"path": str(ROOT), "prompt": prompt}, quote_via=quote)
+        if QDesktopServices.openUrl(QUrl(f"codex://threads/new?{query}")):
+            return True
+        self.app.clipboard().setText(f"Projektordner: {ROOT}\n\n{prompt}")
+        return False
 
     @Slot()
     def install_update(self):

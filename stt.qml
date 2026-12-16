@@ -889,6 +889,7 @@ ApplicationWindow {
                                 readonly property bool busy: status.state === "checking" || status.state === "installing"
                                 readonly property var installation: status.install_result || ({})
                                 property bool detailsOpen: false
+                                property bool codexPromptCopied: false
 
                                 SettingLabel {
                                     width: parent.width
@@ -1006,12 +1007,27 @@ ApplicationWindow {
                                         onClicked: backend.install_update()
                                     }
                                     MonoButton {
+                                        objectName: "updateCodexButton"
+                                        text: "Hilfe in Codex öffnen"
+                                        height: 34
+                                        enabled: updateCard.status.state !== "installing"
+                                        onClicked: updateCard.codexPromptCopied = !backend.open_update_help_in_codex()
+                                    }
+                                    MonoButton {
                                         objectName: "updateDetailsButton"
                                         visible: !!updateCard.status.diagnostics
                                         text: updateCard.detailsOpen ? "Details ausblenden" : "Details anzeigen"
                                         height: 34
                                         onClicked: updateCard.detailsOpen = !updateCard.detailsOpen
                                     }
+                                }
+                                Text {
+                                    objectName: "updateCodexFallback"
+                                    visible: updateCard.codexPromptCopied
+                                    width: parent.width
+                                    text: "Codex konnte nicht geöffnet werden. Der fertige Prompt ist in der Zwischenablage."
+                                    color: window.muted; font.pixelSize: 11
+                                    wrapMode: Text.WordWrap
                                 }
                                 Rectangle {
                                     visible: updateCard.detailsOpen && !!updateCard.status.diagnostics
@@ -1031,12 +1047,6 @@ ApplicationWindow {
                                             textFormat: Text.PlainText
                                             color: window.muted; font.pixelSize: 11
                                             wrapMode: Text.Wrap
-                                        }
-                                        MonoButton {
-                                            objectName: "updateCopyButton"
-                                            text: "Diagnose kopieren"
-                                            height: 34
-                                            onClicked: backend.copy_update_diagnostics()
                                         }
                                     }
                                 }
