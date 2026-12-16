@@ -5,6 +5,7 @@ recordings/
 last_recording.wav
 stt.log
 stt-update.log
+/.stt-update/
 
 # Python / Builds
 __pycache__/

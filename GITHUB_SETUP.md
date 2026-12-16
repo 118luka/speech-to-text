@@ -18,9 +18,16 @@ Commit liegt.
    bleibt lokal und ist absichtlich in `.gitignore` enthalten.
 
 Danach reicht ein Push nach `main`: Beim nächsten Öffnen prüft die App den
-Remote-Stand. Über **Aktualisieren** wird die App beendet, per `git pull
---ff-only` aktualisiert und automatisch wieder gestartet. Lokale Daten wie
-`desktop_settings.json`, Wörterbuch, Verlauf und Aufnahmen bleiben erhalten.
+Remote-Stand. Unter **Einstellungen → App → Updates** stehen der laufende Stand und
+bei einem verfügbaren Update der Ziel-Commit und die jüngsten Änderungen.
+Über **Details anzeigen → Diagnose kopieren** lassen sich Installationsordner,
+Update-Quelle, Zweig und Status bei einem Problem weitergeben.
+
+**Jetzt aktualisieren** installiert den angezeigten Commit und startet die App
+neu. Der Installer prüft, ob die neue Version startet. Falls nicht, versucht er,
+zur vorherigen Version zurückzukehren und sie zu öffnen. Der letzte Ausgang
+steht unter **Updates**. Lokale Daten wie Wörterbuch, Verlauf und Aufnahmen
+liegen weiterhin im App-Ordner.
 
 ## Sicherheit
 

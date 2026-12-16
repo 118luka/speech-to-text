@@ -21,6 +21,12 @@ import winreg
 from ctypes import wintypes
 from pathlib import Path
 
+from update_runtime import UPDATE_DIR, read_install_result, update_in_progress, use_update_dependencies
+
+if __name__ == "__main__" and not os.environ.get("STT_UPDATE_OWNED_LAUNCH") and update_in_progress():
+    raise SystemExit(0)
+use_update_dependencies()
+
 from PySide6.QtCore import QEasingCurve, QObject, QPoint, QPointF, QRectF, QSettings, QTimer, Qt, QUrl, QVariantAnimation, Signal, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPen, QWindow
 from PySide6.QtSvg import QSvgRenderer
@@ -438,6 +444,7 @@ class Backend(QObject):
     correctionSuggestionChanged = Signal()
     retryStateChanged = Signal()
     updateStatusChanged = Signal()
+    updateCheckFinished = Signal(dict)
 
     def __init__(self, app: QApplication):
         super().__init__()
@@ -471,6 +478,9 @@ class Backend(QObject):
         self._microphone_watch_token = 0
         self.updater = UpdateManager(ROOT)
         self._update_status = {"state": "checking", "message": "Update-Status wird geprüft …"}
+        self._install_result = read_install_result()
+        self._update_check_running = False
+        self.updateCheckFinished.connect(self._publish_update_check, Qt.QueuedConnection)
         self._window_positioned = False
         self.window = None
         self.orb = None
@@ -496,7 +506,7 @@ class Backend(QObject):
             threading.Thread(target=self._listen_for_second_start, daemon=True).start()
             threading.Thread(target=self._hotkey_loop, daemon=True).start()
             threading.Thread(target=self._escape_watch_loop, daemon=True).start()
-            threading.Thread(target=self._check_updates, daemon=True).start()
+            self._begin_update_check()
 
     def _prepare_microphone(self):
         try:
@@ -574,28 +584,81 @@ class Backend(QObject):
             time.sleep(0.03)
 
     def _check_updates(self, interactive=False):
-        self._update_status = self.updater.check(interactive=interactive)
+        try:
+            result = self.updater.check(interactive=interactive)
+        except Exception:
+            logger.exception("Update-Prüfung fehlgeschlagen")
+            result = {"state": "error", "message": "Die Suche nach Updates konnte nicht abgeschlossen werden."}
+        self.updateCheckFinished.emit(result)
+
+    @Slot(dict)
+    def _publish_update_check(self, result):
+        self._update_check_running = False
+        self._update_status = result
         self.updateStatusChanged.emit()
+
+    def _begin_update_check(self, interactive=False):
+        if self._update_check_running or self._update_status.get("state") == "installing":
+            return
+        self._update_check_running = True
+        self._update_status = {
+            **self._update_status, "state": "checking", "message": "Es wird nach Updates gesucht …",
+            "install_notice": "",
+        }
+        self.updateStatusChanged.emit()
+        threading.Thread(target=self._check_updates, args=(interactive,), daemon=True).start()
 
     @Slot()
     def check_for_updates(self):
-        self._update_status = {"state": "checking", "message": "Es wird nach Updates gesucht …"}
-        self.updateStatusChanged.emit()
-        threading.Thread(target=self._check_updates, kwargs={"interactive": True}, daemon=True).start()
+        self._begin_update_check(interactive=True)
 
     @Slot(result="QVariantMap")
     def update_status(self):
-        return self._update_status
+        return {**self._update_status, "install_result": self._install_result}
+
+    @Slot()
+    def copy_update_diagnostics(self):
+        diagnostics = self._update_status.get("diagnostics")
+        if diagnostics:
+            self.app.clipboard().setText(diagnostics)
 
     @Slot()
     def install_update(self):
-        if self.updater.start_update(os.getpid()):
-            self._update_status = {"state": "installing", "message": "Update wird installiert …"}
+        if self._closing or self._update_status.get("state") != "available":
+            return
+        if self.recording or self._processing or self._microphone_test_active:
+            self._update_status["install_notice"] = "Beende zuerst das laufende Diktat oder den Mikrofontest."
+            self.updateStatusChanged.emit()
+            return
+        if self.updater.start_update(os.getpid(), self._update_status):
+            self._update_status.update(state="installing", message="Update wird installiert …", install_notice="")
             self.updateStatusChanged.emit()
             self.quit()
         else:
-            self._update_status = {"state": "error", "message": "Das Update konnte nicht gestartet werden."}
+            self._update_status["install_notice"] = "Das Update konnte nicht gestartet werden. Bitte versuche es erneut."
             self.updateStatusChanged.emit()
+
+    def acknowledge_update(self, ready_file):
+        try:
+            marker = Path(ready_file).resolve()
+            if marker.parent != UPDATE_DIR.resolve():
+                return
+            with marker.open("x", encoding="utf-8") as file:
+                file.write("ready")
+        except OSError:
+            logger.exception("Update-Start konnte nicht bestätigt werden")
+            return
+        deadline = time.monotonic() + 10
+
+        def refresh():
+            result = read_install_result()
+            if result.get("transaction") == marker.name:
+                self._install_result = result
+                self.updateStatusChanged.emit()
+            elif not self._closing and time.monotonic() < deadline:
+                QTimer.singleShot(250, self, refresh)
+
+        refresh()
 
     @Slot()
     def toggle(self):
@@ -1478,6 +1541,8 @@ class Backend(QObject):
 
 
 def main():
+    ready_file = os.environ.pop("STT_UPDATE_READY_FILE", "")
+    os.environ.pop("STT_UPDATE_OWNED_LAUNCH", None)
     # Der native Windows-Control-Stil legt beim Hover eine helle Fläche über
     # individuell gestaltete QML-Buttons. Basic respektiert unsere Hintergründe.
     QQuickStyle.setStyle("Basic")
@@ -1505,6 +1570,8 @@ def main():
     backend.tray.show()
     backend._fit_window_on_screen(force_center=True)
     backend.hide_main()
+    if ready_file:
+        QTimer.singleShot(0, backend, lambda: backend.acknowledge_update(ready_file))
     return app.exec()
 
 

@@ -882,39 +882,162 @@ ApplicationWindow {
                             }
 
                             SettingsCard {
+                                id: updateCard
+                                objectName: "updateCard"
                                 title: "App"
+                                readonly property var status: window.updateStatus || ({})
+                                readonly property bool busy: status.state === "checking" || status.state === "installing"
+                                readonly property var installation: status.install_result || ({})
+                                property bool detailsOpen: false
+
                                 SettingLabel {
                                     width: parent.width
                                     title: "Updates"
                                     help: "Die App sucht beim Start nach Updates. Wenn eine neue Version verfügbar ist, installiert sie diese über „Jetzt aktualisieren“ und startet neu."
                                 }
+                                Column {
+                                    visible: !!updateCard.status.running_revision || !!updateCard.status.target_revision
+                                    width: parent.width
+                                    spacing: 4
+                                    Text {
+                                        objectName: "updateRunningRevision"
+                                        visible: !!updateCard.status.running_revision
+                                        width: parent.width
+                                        text: "Laufende Version: " + (updateCard.status.running_revision || "").slice(0, 8)
+                                        textFormat: Text.PlainText
+                                        color: window.foreground; font.pixelSize: 12
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Text {
+                                        objectName: "updateDiskRevision"
+                                        visible: !!updateCard.status.running_revision && !!updateCard.status.local_revision
+                                                 && updateCard.status.running_revision !== updateCard.status.local_revision
+                                        width: parent.width
+                                        text: "Version auf der Festplatte: " + (updateCard.status.local_revision || "").slice(0, 8)
+                                        textFormat: Text.PlainText
+                                        color: window.muted; font.pixelSize: 11
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Text {
+                                        objectName: "updateTargetRevision"
+                                        visible: !!updateCard.status.target_revision
+                                                 && updateCard.status.target_revision !== updateCard.status.local_revision
+                                        width: parent.width
+                                        text: "Version auf GitHub: " + (updateCard.status.target_revision || "").slice(0, 8)
+                                              + (updateCard.status.branch ? " · " + updateCard.status.branch : "")
+                                        textFormat: Text.PlainText
+                                        color: window.muted; font.pixelSize: 11
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
                                 Text {
+                                    objectName: "updateStatusText"
                                     width: parent.width
                                     text: {
-                                        switch (window.updateStatus.state) {
+                                        switch (updateCard.status.state) {
                                         case "checking": return "Suche nach Updates …"
                                         case "current": return "Auf dem neuesten Stand"
                                         case "available": return "Neue Version verfügbar"
-                                        default: return window.updateStatus.message || "Update-Status wird geprüft …"
+                                        case "installing": return "Update wird installiert …"
+                                        default: return updateCard.status.message || "Update-Status wird geprüft …"
                                         }
                                     }
-                                    color: window.muted; font.pixelSize: 11
+                                    textFormat: Text.PlainText
+                                    color: window.foreground; font.pixelSize: 12
                                     wrapMode: Text.WordWrap
+                                }
+                                Column {
+                                    id: updateChangeList
+                                    objectName: "updateChanges"
+                                    visible: updateCard.status.state === "available" && (updateCard.status.changes || []).length > 0
+                                    width: parent.width
+                                    spacing: 4
+                                    Text {
+                                        text: "Änderungen in der neuen Version"
+                                        color: window.muted; font.pixelSize: 11
+                                    }
+                                    Repeater {
+                                        model: updateChangeList.visible ? updateCard.status.changes || [] : []
+                                        Text {
+                                            required property string modelData
+                                            width: parent.width
+                                            text: "• " + modelData
+                                            textFormat: Text.PlainText
+                                            color: window.foreground; font.pixelSize: 11
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+                                }
+                                Text {
+                                    objectName: "updateInstallNotice"
+                                    visible: !!updateCard.status.install_notice
+                                    width: parent.width
+                                    text: updateCard.status.install_notice || ""
+                                    textFormat: Text.PlainText
+                                    color: window.muted; font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                }
+                                Text {
+                                    objectName: "updateInstallResult"
+                                    visible: !!updateCard.installation.message
+                                    width: parent.width
+                                    text: updateCard.installation.message || ""
+                                    textFormat: Text.PlainText
+                                    color: updateCard.installation.state === "success" ? "#b8d9bf" : "#ffb5b5"
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
                                 }
                                 Flow {
                                     width: parent.width; spacing: 8
                                     MonoButton {
+                                        objectName: "updateCheckButton"
                                         text: "Nach Updates suchen"
                                         height: 34
-                                        enabled: window.updateStatus.state !== "checking"
+                                        enabled: !updateCard.busy
                                         onClicked: backend.check_for_updates()
                                     }
                                     MonoButton {
+                                        objectName: "updateInstallButton"
                                         primary: true
                                         text: "Jetzt aktualisieren"
                                         height: 34
-                                        visible: window.updateStatus.state === "available"
+                                        visible: updateCard.status.state === "available"
+                                        enabled: !updateCard.busy
                                         onClicked: backend.install_update()
+                                    }
+                                    MonoButton {
+                                        objectName: "updateDetailsButton"
+                                        visible: !!updateCard.status.diagnostics
+                                        text: updateCard.detailsOpen ? "Details ausblenden" : "Details anzeigen"
+                                        height: 34
+                                        onClicked: updateCard.detailsOpen = !updateCard.detailsOpen
+                                    }
+                                }
+                                Rectangle {
+                                    visible: updateCard.detailsOpen && !!updateCard.status.diagnostics
+                                    width: parent.width
+                                    implicitHeight: updateDiagnosticContent.implicitHeight + 20
+                                    radius: 9
+                                    color: "#1d1d1d"
+                                    border.color: "#404040"
+                                    Column {
+                                        id: updateDiagnosticContent
+                                        x: 10; y: 10; width: parent.width - 20
+                                        spacing: 8
+                                        Text {
+                                            objectName: "updateDiagnosticsText"
+                                            width: parent.width
+                                            text: updateCard.status.diagnostics || ""
+                                            textFormat: Text.PlainText
+                                            color: window.muted; font.pixelSize: 11
+                                            wrapMode: Text.Wrap
+                                        }
+                                        MonoButton {
+                                            objectName: "updateCopyButton"
+                                            text: "Diagnose kopieren"
+                                            height: 34
+                                            onClicked: backend.copy_update_diagnostics()
+                                        }
                                     }
                                 }
                                 SettingRow {
