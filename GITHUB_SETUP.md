@@ -1,8 +1,8 @@
 # Private GitHub-Verteilung
 
 Dieses Projekt ist für zwei private Nutzer vorbereitet. Die App prüft beim Start
-den GitHub-Stand und bietet einen Update-Button an, sobald auf `main` ein neuer
-Commit liegt.
+den GitHub-Stand und zeigt bei einem verfügbaren Update einen Hinweis mit
+**Jetzt aktualisieren** und **Später** an.
 
 ## Einmalig nach dem Anlegen des privaten Repositories
 

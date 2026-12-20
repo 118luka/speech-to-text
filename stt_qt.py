@@ -44,7 +44,7 @@ from live_dictation import LiveDictation
 from macos_shortcuts import MacShortcutDispatcher, shortcut_from_event, valid_shortcuts
 from speech_detection import SAMPLE_RATE, prepare_speech, speech_detector
 from stt import APP_ID, APP_ICON, CACHE, CONFIG, FILLERS, LOCAL_MODELS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
-from stt import AUDIO_RETENTION_OPTIONS, DEFAULT_AUDIO_RETENTION_DAYS, ExclusiveMicrophoneError
+from stt import AUDIO_RETENTION_OPTIONS, DEFAULT_AUDIO_RETENTION_DAYS, ExclusiveMicrophoneError, foreground_paste_target
 from update_manager import UpdateManager
 
 
@@ -528,6 +528,7 @@ class Backend(QObject):
         self._live_dictation = None
         self._recording_parts = None
         self._recording_source = ""
+        self._paste_target = None
         self._groq_client = GroqClient()
         self.mode = "ready"
         self.retry_notice = ""
@@ -863,8 +864,8 @@ class Backend(QObject):
     def install_update(self):
         if self._closing or self._update_status.get("state") != "available":
             return
-        if self.recording or self._processing or self._microphone_test_active:
-            self._update_status["install_notice"] = "Beende zuerst das laufende Diktat oder den Mikrofontest."
+        if self.recording or self._processing or self._retrying_history_index >= 0 or self._microphone_test_active:
+            self._update_status["install_notice"] = "Warte, bis die Aufnahme, Transkription oder der Mikrofontest beendet ist."
             self.updateStatusChanged.emit()
             return
         if self.updater.start_update(os.getpid(), self._update_status):
@@ -900,6 +901,7 @@ class Backend(QObject):
     @Slot()
     def toggle(self):
         if self.recording:
+            self._paste_target = self._paste_target or foreground_paste_target()
             self._processing = True
             self.recording = False
             self._recording_event.clear()
@@ -914,6 +916,7 @@ class Backend(QObject):
             return
         exclusive = self.exclusive_microphone_enabled()
         try:
+            self._paste_target = foreground_paste_target()
             self.recorder.start(exclusive=exclusive)
             self._recording_source = self.current_source()
             key = self.current_api_key().strip()
@@ -1054,18 +1057,19 @@ class Backend(QObject):
             output = self._clean(raw)
             if not output:
                 raise NoSpeechDetected("Keine Sprache erkannt")
-            pasted = DesktopApp.copy_and_paste(output)
+            pasted = DesktopApp.copy_and_paste(output, target=self._paste_target)
             audio_name = DesktopApp.archive_audio(audio_file, self.audio_retention_days())
             self.settings.setdefault("history", []).insert(0, {"at": time.time(), "text": output, "audio": audio_name, "duration": self.recorder.duration, "status": "fertig"})
             self._save()
             self.transcriptChanged.emit(output)
             self.historyChanged.emit()
-            self.stateChanged.emit("Fertig · Text kopiert; Zugriff zum automatischen Einfügen prüfen" if pasted is False else "Fertig · Text eingefügt")
+            message = "Fertig · Einfügen ausgelöst" if pasted else "Text kopiert · mit Strg+V einfügen"
+            self.stateChanged.emit(message)
             self.modeChanged.emit("ready")
-            if pasted is False:
-                self.errorOccurred.emit("Text kopiert. Für automatisches Einfügen Bedienungshilfen erlauben.", False)
-            if pasted is not False:
+            if pasted:
                 self.start_correction_watch(output)
+            else:
+                self.errorOccurred.emit(message, False)
         except NoSpeechDetected as error:
             self.stateChanged.emit(str(error))
             self.modeChanged.emit("ready")

@@ -68,9 +68,26 @@ ApplicationWindow {
     property var shortcutRows: isMacOS ? backend.macos_shortcuts() : []
     property bool shortcutCaptureActive: false
     property string shortcutCaptureMessage: ""
+    property string promptedUpdateRevision: ""
+    readonly property string pendingUpdateRevision: updateStatus.state === "available"
+        && !recording && mode !== "working" && retryingHistoryIndex < 0 ? (updateStatus.target_revision || "") : ""
     property int setupStep: 0
     property string onboardingMessage: ""
     Shortcut { sequence: "Esc"; onActivated: backend.cancel() }
+
+    function showUpdatePrompt() {
+        const revision = pendingUpdateRevision
+        if (!revision || promptedUpdateRevision === revision)
+            return
+        promptedUpdateRevision = revision
+        backend.show_main()
+        updatePrompt.open()
+    }
+
+    onPendingUpdateRevisionChanged: {
+        if (pendingUpdateRevision)
+            Qt.callLater(window.showUpdatePrompt)
+    }
 
     component MonoButton: Button {
         id: action
@@ -357,6 +374,63 @@ ApplicationWindow {
     Component.onCompleted: {
         if (backend.onboarding_needed())
             window.page = "onboarding"
+        Qt.callLater(window.showUpdatePrompt)
+    }
+
+    Popup {
+        id: updatePrompt
+        objectName: "updatePrompt"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(380, window.width - 48)
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        padding: 20
+        background: Rectangle {
+            radius: 16
+            color: window.surface
+            border.color: window.stroke
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Text {
+                Layout.fillWidth: true
+                text: window.updateStatus.target_version
+                      ? "Version " + window.updateStatus.target_version + " verfügbar"
+                      : "Update verfügbar"
+                color: window.foreground
+                font.pixelSize: 17
+                font.bold: true
+            }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: "Bitte aktualisieren Sie die App. Nach dem Update startet Speech to Text neu."
+                color: window.foreground
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                wrapMode: Text.WordWrap
+                text: window.updateStatus.install_notice || ""
+                color: "#ffb5b5"
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                MonoButton {
+                    text: "Später"
+                    onClicked: updatePrompt.close()
+                }
+                MonoButton {
+                    objectName: "updatePromptInstall"
+                    text: "Jetzt aktualisieren"
+                    primary: true
+                    enabled: window.pendingUpdateRevision.length > 0
+                    onClicked: backend.install_update()
+                }
+            }
+        }
     }
 
     Rectangle {
@@ -1017,7 +1091,7 @@ ApplicationWindow {
                                 SettingLabel {
                                     width: parent.width
                                     title: "Updates"
-                                    help: "Die App sucht beim Start nach Updates. Wenn eine neue Version verfügbar ist, installiert sie diese über „Jetzt aktualisieren“ und startet neu."
+                                    help: "Die App sucht beim Start nach Updates und weist dich auf neue Versionen hin. Über „Jetzt aktualisieren“ installiert sie das Update und startet neu."
                                 }
                                 Column {
                                     visible: !!updateCard.status.running_version

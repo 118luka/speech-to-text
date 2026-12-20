@@ -53,6 +53,94 @@ logging.basicConfig(
 logger = logging.getLogger("stt")
 
 
+class GuiThreadInfo(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND), ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND),
+        ("rcCaret", wintypes.RECT),
+    ]
+
+
+class KeyboardInput(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class MouseInput(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG), ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class InputData(ctypes.Union):
+    # MOUSEINPUT legt Größe und Ausrichtung der nativen INPUT-Union fest.
+    _fields_ = [("keyboard", KeyboardInput), ("mouse", MouseInput)]
+
+
+class WindowsInput(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("data", InputData)]
+
+
+def foreground_paste_target():
+    if sys.platform != "win32":
+        return None
+    user32 = ctypes.windll.user32
+    info = GuiThreadInfo(cbSize=ctypes.sizeof(GuiThreadInfo))
+    if not user32.GetGUIThreadInfo(0, ctypes.byref(info)) or not info.hwndActive or not info.hwndFocus:
+        return None
+    process = wintypes.DWORD()
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    if not user32.GetWindowThreadProcessId(info.hwndActive, ctypes.byref(process)) or process.value == os.getpid():
+        return None
+    return info.hwndActive, info.hwndFocus
+
+
+def send_paste_shortcut(target):
+    if not target:
+        logger.info("Automatisches Einfügen übersprungen: kein externes Eingabefenster")
+        return False
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    control, paste_key, key_up = 0x11, 0x56, 0x0002
+    # Warten, bis Strg+Leertaste und andere Modifikatortasten losgelassen sind.
+    deadline = time.monotonic() + .6
+    while any(user32.GetAsyncKeyState(key) & 0x8000 for key in (control, 0x20, 0x10, 0x12, 0x5B, 0x5C, paste_key)):
+        if time.monotonic() >= deadline:
+            logger.info("Automatisches Einfügen übersprungen: Taste noch gedrückt")
+            return False
+        time.sleep(.02)
+
+    events = (WindowsInput * 4)(
+        WindowsInput(1, InputData(keyboard=KeyboardInput(control, 0, 0, 0, 0))),
+        WindowsInput(1, InputData(keyboard=KeyboardInput(paste_key, 0, 0, 0, 0))),
+        WindowsInput(1, InputData(keyboard=KeyboardInput(paste_key, 0, key_up, 0, 0))),
+        WindowsInput(1, InputData(keyboard=KeyboardInput(control, 0, key_up, 0, 0))),
+    )
+    if foreground_paste_target() != target:
+        logger.info("Automatisches Einfügen übersprungen: Eingabefokus hat sich geändert")
+        return False
+    user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(WindowsInput), ctypes.c_int)
+    user32.SendInput.restype = wintypes.UINT
+    ctypes.set_last_error(0)
+    sent = user32.SendInput(len(events), events, ctypes.sizeof(WindowsInput))
+    if sent == len(events):
+        logger.info("Einfügekürzel an Windows übergeben")
+        return True
+    logger.warning("Windows hat das Einfügekürzel nur teilweise oder gar nicht angenommen (%s/%s, Fehler %s)",
+                   sent, len(events), ctypes.get_last_error())
+    if sent:
+        # Bei einer Teilübertragung die synthetisch gedrückten Tasten freigeben.
+        releases = events[2:] if sent == 2 else events[3:]
+        user32.SendInput(len(releases), (WindowsInput * len(releases))(*releases), ctypes.sizeof(WindowsInput))
+    return False
+
+
 def log_unhandled(exception_type, value, traceback):
     logger.critical("Unbehandelter Programmfehler", exc_info=(exception_type, value, traceback))
 
@@ -1158,6 +1246,7 @@ class DesktopApp:
     def toggle(self):
         if self.recording:
             self.recording = False
+            paste_target = self.paste_target or foreground_paste_target()
             try:
                 self.audio_ducker.restore()
             except Exception:
@@ -1167,9 +1256,10 @@ class DesktopApp:
             self.set_indicator("working", "Text wird verarbeitet …")
             self.click_sound(high=True)
             self.voice_commands_active = self.commands_var.get()
-            threading.Thread(target=self.transcribe, daemon=True).start()
+            threading.Thread(target=self.transcribe, args=(paste_target,), daemon=True).start()
             return
         try:
+            self.paste_target = foreground_paste_target()
             # Die vorherige STT-Ausgabe wird bereits beim Beginn des nächsten
             # Diktats gelöscht; die Zwischenablage enthält damit nie zwei Texte.
             self.clear_clipboard()
@@ -1189,7 +1279,7 @@ class DesktopApp:
             self.state.set(f"Mikrofon konnte nicht gestartet werden: {error}")
             self.set_indicator("error", "Mikrofon konnte nicht gestartet werden")
 
-    def transcribe(self):
+    def transcribe(self, paste_target):
         try:
             audio_file = self.recorder.stop_to_file()
             if self.source_var.get() == "Groq (schnell & genau)":
@@ -1209,13 +1299,13 @@ class DesktopApp:
             output = self.clean(raw_text)
             if getattr(self, "voice_commands_active", True):
                 output = self.apply_voice_commands(output)
-            self.copy_and_paste(output)
+            pasted = self.copy_and_paste(output, target=paste_target)
             audio_archive = self.archive_audio(audio_file)
             # Texte bleiben vollständig erhalten. Nur die Audiodateien werden
             # separat auf die letzten zehn Aufnahmen begrenzt.
             self.settings["history"] = [{"at": time.time(), "text": output, "audio": audio_archive, "duration": self.recorder.duration}] + self.settings["history"]
             self.save()
-            self.root.after(0, lambda: self.finish_and_watch(output))
+            self.root.after(0, lambda: self.finish_and_watch(output, pasted))
         except Exception as error:
             # Exception-Variablen werden nach dem except entfernt; die Nachricht
             # vorher sichern, damit der UI-Callback den eigentlichen Fehler zeigt.
@@ -1357,7 +1447,7 @@ class DesktopApp:
             logger.exception("Zwischenablage konnte vor Aufnahme nicht geleert werden")
 
     @staticmethod
-    def copy_and_paste(text):
+    def copy_and_paste(text, *, target=None):
         # Offizielle Windows-API: aktueller Text ist einfügbar, wird aber nicht
         # in der Win+V-Historie abgelegt und auch nicht an andere Geräte gesendet.
         if not isinstance(text, str) or not text.strip():
@@ -1380,11 +1470,9 @@ class DesktopApp:
             except Exception:
                 logger.exception("Automatisches Einfügen auf macOS fehlgeschlagen; Text bleibt kopiert")
                 return False
-        time.sleep(.18)
-        VK_CONTROL, VK_V, KEYUP = 0x11, 0x56, 0x0002
-        user32 = ctypes.windll.user32
-        user32.keybd_event(VK_CONTROL, 0, 0, 0); user32.keybd_event(VK_V, 0, 0, 0)
-        user32.keybd_event(VK_V, 0, KEYUP, 0); user32.keybd_event(VK_CONTROL, 0, KEYUP, 0)
+        if target:
+            time.sleep(.18)
+        return send_paste_shortcut(target)
 
     @staticmethod
     def copy_only(text):
@@ -1411,20 +1499,22 @@ class DesktopApp:
                 time.sleep(.1)
         logger.info("Text in Zwischenablage gespeichert, ohne Win+V-Historie")
 
-    def finish(self, output):
+    def finish(self, output, pasted):
         try:
             if self.preview.winfo_exists():
                 self.preview.delete("1.0", "end"); self.preview.insert("1.0", output)
         except tk.TclError:
             pass
-        self.state.set("Fertig – in die Zwischenablage kopiert und an der Cursorposition eingefügt.")
-        self.set_indicator("done", "Fertig · Text eingefügt und kopiert")
+        message = "Fertig · Einfügen ausgelöst" if pasted else "Text kopiert · mit Strg+V einfügen"
+        self.state.set(message)
+        self.set_indicator("done", message)
         self.refresh_history()
         self.refresh_statistics()
 
-    def finish_and_watch(self, output):
-        self.finish(output)
-        self.start_correction_watch(output)
+    def finish_and_watch(self, output, pasted):
+        self.finish(output, pasted)
+        if pasted:
+            self.start_correction_watch(output)
 
     def show_error(self, message):
         self.state.set(f"Fehler bei der Transkription: {message}")
