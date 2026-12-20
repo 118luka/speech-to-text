@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
+from groq_dictation import GROQ_DEFAULT_MODEL, GROQ_MODELS
 from speech_detection import SAMPLE_RATE
 
 
@@ -29,6 +30,7 @@ CONFIG = ROOT / "desktop_settings.json"
 LOG = ROOT / "stt.log"
 RECORDINGS = ROOT / "recordings"
 CACHE = Path.home() / ".cache" / "whisper"
+LOCAL_MODELS = ("base", "small", "medium", "large-v3")
 DEFAULT_AUDIO_RETENTION_DAYS = 7
 AUDIO_RETENTION_OPTIONS = (1, 7, 28)
 APP_ICON = ROOT / "stt-icon.ico"
@@ -458,7 +460,7 @@ class DesktopApp:
         quick = ctk.CTkFrame(side, fg_color="#101c31", corner_radius=20, border_width=1, border_color="#1f3458")
         quick.grid(row=1, column=0, sticky="nsew")
         ctk.CTkLabel(quick, text="Schnellzugriff", text_color="#f6f8ff", font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=20, pady=(21, 4))
-        ctk.CTkLabel(quick, text="Groq ist aktiv und nutzt\nWhisper large-v3-turbo.", text_color="#9aa9c6", justify="left", font=("Segoe UI", 12)).pack(anchor="w", padx=20)
+        ctk.CTkLabel(quick, text="Groq verarbeitet Diktate\nonline mit Whisper.", text_color="#9aa9c6", justify="left", font=("Segoe UI", 12)).pack(anchor="w", padx=20)
         ctk.CTkButton(quick, text="Wörterbuch öffnen  →", command=lambda: self.show_page("dictionary"), height=39, corner_radius=11, fg_color="#1d315b", hover_color="#294577", font=("Segoe UI", 11, "bold")).pack(fill="x", padx=20, pady=(22, 9))
         ctk.CTkButton(quick, text="Verlauf ansehen  →", command=lambda: self.show_page("history"), height=39, corner_radius=11, fg_color="transparent", border_width=1, border_color="#36558b", hover_color="#172947", font=("Segoe UI", 11, "bold")).pack(fill="x", padx=20, pady=(0, 20))
 
@@ -476,8 +478,7 @@ class DesktopApp:
         ctk.CTkButton(panel, text="✓  Schlüssel speichern", command=self.save_groq_key, width=195, height=38, corner_radius=11, fg_color="#496dff", hover_color="#6482ff", font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=28, pady=(10, 4))
         ctk.CTkLabel(panel, text="Der Schlüssel bleibt nur auf diesem PC. Nicht weitergeben.", text_color="#7f91b5", font=("Segoe UI", 10)).pack(anchor="w", padx=28)
         label("OFFLINE-MODELL")
-        models = [model for model in ("base", "small", "medium") if (CACHE / f"{model}.pt").exists()]
-        ctk.CTkOptionMenu(panel, variable=self.model_var, values=models or ["small"], command=lambda _value: self.save(), height=40, corner_radius=11, fg_color="#1b315f", button_color="#355bcf", button_hover_color="#4c6fe0", font=("Segoe UI", 12)).pack(anchor="w", padx=28)
+        ctk.CTkOptionMenu(panel, variable=self.model_var, values=list(LOCAL_MODELS), command=lambda _value: self.save(), height=40, corner_radius=11, fg_color="#1b315f", button_color="#355bcf", button_hover_color="#4c6fe0", font=("Segoe UI", 12)).pack(anchor="w", padx=28)
         label("AUDIO WÄHREND DER AUFNAHME")
         ctk.CTkOptionMenu(panel, variable=self.duck_var, values=["Aus", "Leiser – 30 %", "Leiser – 20 %", "Stumm"], command=lambda _value: self.save(), height=40, corner_radius=11, fg_color="#1b315f", button_color="#355bcf", button_hover_color="#4c6fe0", font=("Segoe UI", 12)).pack(anchor="w", padx=28)
         ctk.CTkSwitch(panel, text="Korrekturen beobachten", variable=self.learn_var, command=self.save, progress_color="#496dff", font=("Segoe UI", 12)).pack(anchor="w", padx=28, pady=(22, 8))
@@ -610,10 +611,8 @@ class DesktopApp:
         canvas.create_window(851, 374, anchor="nw", window=save_key_button)
         canvas.create_text(851, 408, text="Für privat direkt möglich · nicht weitergeben", fill="#7288c4", font=("Segoe UI", 8), anchor="w")
         canvas.create_text(851, 432, text="Whisper-Modell (nur lokal)", fill="#9bacce", font=("Segoe UI", 9), anchor="w")
-        models = [m for m in ("base", "small", "medium") if (CACHE / f"{m}.pt").exists()]
         self.model_var = tk.StringVar(value=self.settings.get("model", "base"))
-        if self.model_var.get() not in models: self.model_var.set("base")
-        model_box = ttk.Combobox(self.root, textvariable=self.model_var, values=models, state="readonly", width=17)
+        model_box = ttk.Combobox(self.root, textvariable=self.model_var, values=LOCAL_MODELS, state="readonly", width=17)
         canvas.create_window(851, 444, anchor="nw", window=model_box)
         canvas.create_text(851, 481, text="Audio während Aufnahme", fill="#9bacce", font=("Segoe UI", 9), anchor="w")
         self.duck_var = tk.StringVar(value=self.settings.get("audio_duck", "Aus"))
@@ -826,11 +825,8 @@ class DesktopApp:
         tk.Label(right, text="  Einstellungen", bg="#111b38", fg="#f5f7ff", font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=16, pady=(18, 11))
         setting = tk.Frame(right, bg="#111b38"); setting.pack(fill="x", padx=19)
         tk.Label(setting, text="Whisper-Modell", bg="#111b38", fg="#aebcdd", font=("Segoe UI", 9)).pack(anchor="w")
-        models = [m for m in ("base", "small", "medium") if (CACHE / f"{m}.pt").exists()]
         self.model_var = tk.StringVar(value=self.settings.get("model", "base"))
-        if self.model_var.get() not in models:
-            self.model_var.set("base")
-        ttk.Combobox(setting, textvariable=self.model_var, values=models, state="readonly", width=15).pack(anchor="w", pady=(4, 4))
+        ttk.Combobox(setting, textvariable=self.model_var, values=LOCAL_MODELS, state="readonly", width=15).pack(anchor="w", pady=(4, 4))
         tk.Label(setting, text="base = schnell · small = genauer", bg="#111b38", fg="#7185b7", font=("Segoe UI", 8)).pack(anchor="w")
         tk.Frame(right, bg="#243968", height=1).pack(fill="x", padx=19, pady=15)
         tk.Label(right, text="Audio während Aufnahme", bg="#111b38", fg="#aebcdd", font=("Segoe UI", 9)).pack(anchor="w", padx=19)
@@ -1219,10 +1215,13 @@ class DesktopApp:
             raise RuntimeError("Windows curl wurde nicht gefunden. Wähle vorübergehend Lokal (Whisper).")
         terms = [written for _spoken, written in self.settings.get("replacements", {}).items()]
         prompt = "Deutsch. Wichtige Schreibweisen: " + ", ".join(terms[:40]) if terms else "Deutsch."
+        model = self.settings.get("groq_model")
+        if model not in GROQ_MODELS:
+            model = GROQ_DEFAULT_MODEL
         curl_config = f'header = "Authorization: Bearer {api_key}"\nheader = "Accept: application/json"\n'
         command = [
             curl, "--config", "-", "--silent", "--show-error", "--fail-with-body", "--max-time", "60",
-            "--form", "model=whisper-large-v3-turbo", "--form", "language=de",
+            "--form", f"model={model}", "--form", "language=de",
             "--form", "temperature=0", "--form", f"prompt={prompt}",
             "--form", f"file=@{audio_file};type=audio/wav",
             "https://api.groq.com/openai/v1/audio/transcriptions",

@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from threading import Event
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
@@ -6,7 +7,7 @@ import wave
 
 import numpy as np
 
-from groq_dictation import GroqClient, GroqUnavailable, Transcript
+from groq_dictation import GROQ_TURBO_MODEL, GroqClient, GroqUnavailable, Transcript
 from live_dictation import LiveDictation
 
 
@@ -112,6 +113,21 @@ class LiveDictationTests(TestCase):
 
 
 class ContextCorrectionTests(TestCase):
+    def test_transcription_defaults_to_large_v3_and_allows_turbo(self):
+        connection = MagicMock()
+        response = connection.getresponse.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b'{"text": "Deutsch."}'
+        with patch("groq_dictation.http.client.HTTPSConnection", return_value=connection):
+            with patch("groq_dictation._audio_payload", return_value=(b"audio", "wav")):
+                client = GroqClient()
+                for options, model in (({}, "whisper-large-v3"), ({"model": GROQ_TURBO_MODEL}, GROQ_TURBO_MODEL)):
+                    with self.subTest(model=model):
+                        self.assertEqual(client.transcribe(Path("test.wav"), "test", "", **options).text, "Deutsch.")
+                        body = connection.request.call_args.args[2]
+                        self.assertIn(b'name="model"\r\n\r\n' + model.encode() + b"\r\n", body)
+                        self.assertIn(b'name="language"\r\n\r\nde\r\n', body)
+
     def test_rate_limit_cooldown_does_not_consume_audio_requests(self):
         client = GroqClient()
         connection = MagicMock()

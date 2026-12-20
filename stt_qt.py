@@ -36,10 +36,10 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout
 
 from dictation_cleanup import resolve_self_corrections
-from groq_dictation import GroqClient, GroqParts, GroqUnavailable
+from groq_dictation import GROQ_DEFAULT_MODEL, GROQ_MODELS, GROQ_TURBO_MODEL, GroqClient, GroqParts, GroqUnavailable
 from live_dictation import LiveDictation
 from speech_detection import SAMPLE_RATE, prepare_speech, speech_detector
-from stt import APP_ID, APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
+from stt import APP_ID, APP_ICON, CACHE, CONFIG, FILLERS, LOCAL_MODELS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
 from stt import AUDIO_RETENTION_OPTIONS, DEFAULT_AUDIO_RETENTION_DAYS, ExclusiveMicrophoneError
 from update_manager import UpdateManager
 
@@ -704,9 +704,11 @@ class Backend(QObject):
             self.recorder.start(exclusive=exclusive)
             self._recording_source = self.current_source()
             key = self.current_api_key().strip()
-            if key and self._recording_source != "Lokal (Whisper)":
+            if self._recording_source != "Lokal (Whisper)":
+                self._recording_parts = GroqParts(model=self.current_groq_model())
+            if key and self._recording_parts is not None:
                 prompt = self._groq_prompt()
-                parts = self._recording_parts = GroqParts()
+                parts = self._recording_parts
                 self._live_dictation = LiveDictation(
                     self.recorder.frames,
                     lambda audio, previous, cancelled: self._groq(
@@ -833,7 +835,7 @@ class Backend(QObject):
             if self._live_dictation:
                 raw = self._live_dictation.finish()
             else:
-                raw = self._transcribe_audio(audio_file, self._recording_source)
+                raw = self._transcribe_audio(audio_file, self._recording_source, parts=self._recording_parts)
             if self._closing:
                 return
             output = self._clean(raw)
@@ -861,7 +863,8 @@ class Backend(QObject):
                 entry = {"at": time.time(), "text": output, "audio": audio_name, "duration": self.recorder.duration, "status": "fehlgeschlagen", "error": str(error)}
                 if audio_name and self._recording_parts and self._recording_parts.completed:
                     entry["groq_parts"] = self._recording_parts.completed
-                    entry["groq_live"] = True
+                    entry["groq_model"] = self._recording_parts.model
+                    entry["groq_live"] = self._live_dictation is not None
                 self.settings.setdefault("history", []).insert(0, entry)
                 self._save(); self.historyChanged.emit()
             self._last_error_entry = entry
@@ -914,7 +917,7 @@ class Backend(QObject):
 
             import numpy as np
 
-            choice = self.settings.get("model", "small")
+            choice = self.current_local_model()
             if self.model_name != choice:
                 self.stateChanged.emit(f"Aktiviere {choice} im Arbeitsspeicher …")
                 self.model = load_whisper_model(choice, download_root=str(CACHE))
@@ -946,14 +949,16 @@ class Backend(QObject):
         self._retrying_history_index = history_index
         self.retryStateChanged.emit()
         self.modeChanged.emit("working"); self.stateChanged.emit("Aufnahme wird erneut transkribiert …")
-        threading.Thread(target=self._retry_audio, args=(history_index, audio_path, source), daemon=True).start()
+        model = self.current_groq_model()
+        threading.Thread(target=self._retry_audio, args=(history_index, audio_path, source, model), daemon=True).start()
 
-    def _retry_audio(self, history_index, audio_path, source):
+    def _retry_audio(self, history_index, audio_path, source, model):
         item = self.settings["history"][history_index]
         parts = None
         try:
             if source != "Lokal (Whisper)":
-                parts = GroqParts(item.get("groq_parts", ()))
+                completed = item.get("groq_parts", ()) if item.get("groq_model", GROQ_TURBO_MODEL) == model else ()
+                parts = GroqParts(completed, model=model)
             if parts is not None and item.get("groq_live"):
                 task = LiveDictation.from_recording(
                     audio_path, lambda audio, previous, cancelled: self._groq(
@@ -967,6 +972,7 @@ class Backend(QObject):
                 raise RuntimeError("Kein Text erkannt")
             item["text"] = output; item["status"] = "fertig"; item.pop("error", None)
             item.pop("groq_parts", None)
+            item.pop("groq_model", None)
             item.pop("groq_live", None)
             self._save(); self.historyChanged.emit(); self.transcriptChanged.emit(output)
             self.stateChanged.emit("Erneute Transkription fertig"); self.modeChanged.emit("ready")
@@ -975,6 +981,7 @@ class Backend(QObject):
             item["status"] = "fehlgeschlagen"; item["error"] = str(error)
             if parts is not None:
                 item["groq_parts"] = parts.completed
+                item["groq_model"] = parts.model
             self._save(); self.historyChanged.emit()
             self._last_error_entry = item
             self.errorOccurred.emit(str(error) if isinstance(error, GroqUnavailable) else "Erneute Transkription fehlgeschlagen.", True)
@@ -992,7 +999,7 @@ class Backend(QObject):
         if not key:
             raise RuntimeError("Groq API-Schlüssel fehlt")
         prompt = self._groq_prompt() if prompt is None else prompt
-        parts = GroqParts() if parts is None else parts
+        parts = GroqParts(model=self.current_groq_model()) if parts is None else parts
         is_cancelled = cancelled or (lambda: self._closing)
 
         with tempfile.TemporaryDirectory(prefix="speech-to-text-") as folder:
@@ -1003,13 +1010,13 @@ class Backend(QObject):
                     return ""
                 context = texts[-1] if texts else previous
                 texts.append(parts.submit(
-                    chunk, lambda: self._upload_part(chunk, key, prompt, context, is_cancelled),
+                    chunk, lambda: self._upload_part(chunk, key, prompt, context, is_cancelled, parts.model),
                     self.retryNotice.emit, is_cancelled,
                 ))
             return self._merge_chunk_texts(texts)
 
-    def _upload_part(self, chunk, key, prompt, context, cancelled):
-        result = self._groq_client.transcribe(chunk, key, prompt)
+    def _upload_part(self, chunk, key, prompt, context, cancelled, model):
+        result = self._groq_client.transcribe(chunk, key, prompt, model=model)
         if cancelled():
             return ""
         return self._groq_client.correct(result, key, context)
@@ -1427,6 +1434,15 @@ class Backend(QObject):
     @Slot(result=str)
     def current_api_key(self): return self.settings.get("groq_api_key", "")
 
+    @Slot(result=str)
+    def current_groq_model(self):
+        model = self.settings.get("groq_model")
+        return model if model in GROQ_MODELS else GROQ_DEFAULT_MODEL
+
+    @Slot(result=str)
+    def current_local_model(self):
+        return self.settings.get("model", "base")
+
     @Slot(str, str)
     def add_rule(self, spoken, written):
         if spoken.strip() and written.strip():
@@ -1448,10 +1464,14 @@ class Backend(QObject):
             self.stateChanged.emit(f"Kopieren fehlgeschlagen: {error}")
             return False
 
-    @Slot(str, str)
-    def save_settings(self, source, key):
+    @Slot(str, str, str, str)
+    def save_settings(self, source, key, groq_model, local_model):
         self.settings["transcription_source"] = source
         self.settings["groq_api_key"] = key.strip()
+        if groq_model in GROQ_MODELS:
+            self.settings["groq_model"] = groq_model
+        if local_model in LOCAL_MODELS:
+            self.settings["model"] = local_model
         self._save(); self.stateChanged.emit("Einstellungen gespeichert")
 
     @Slot(result=bool)
