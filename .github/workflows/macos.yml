@@ -10,10 +10,15 @@ jobs:
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
-      - name: Build native macOS app
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install -r requirements-macos.txt
+      - name: Build macOS app
         run: bash macos/build.sh
       - name: Package app
-        run: ditto -c -k --sequesterRsrc --keepParent 'build/Speech to Text.app' 'Speech-to-Text-macOS.zip'
+        run: ditto -c -k --sequesterRsrc --keepParent 'dist/Speech to Text.app' 'Speech-to-Text-macOS.zip'
       - uses: actions/upload-artifact@v4
         with:
           name: Speech-to-Text-macOS

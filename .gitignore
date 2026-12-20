@@ -9,6 +9,7 @@ stt-update.log
 
 # Python / Builds
 __pycache__/
+.venv/
 *.py[cod]
 *.spec
 build/
@@ -19,3 +20,4 @@ app.py
 app.js
 index.html
 server-benchmark/
+

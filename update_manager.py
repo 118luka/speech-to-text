@@ -30,7 +30,7 @@ def _run_git(
     return subprocess.run(
         ["git", "--no-optional-locks", *arguments], cwd=root, text=True, encoding="utf-8",
         errors="replace", capture_output=True, timeout=timeout,
-        creationflags=subprocess.CREATE_NO_WINDOW, env=environment,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=environment,
     )
 
 
@@ -221,7 +221,7 @@ class UpdateManager:
         ]
         try:
             subprocess.Popen(
-                command, cwd=self.root, creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
+                command, cwd=self.root, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 close_fds=True,
             )
@@ -256,3 +256,4 @@ def _fetch_failure(detail: str) -> tuple[str, str]:
     if "couldn't find remote ref" in detail:
         return "source_error", "Der konfigurierte Update-Zweig existiert an der Update-Quelle nicht."
     return "error", "Die Update-Quelle konnte nicht gelesen werden. Prüfe die Quelle und versuche es erneut."
+

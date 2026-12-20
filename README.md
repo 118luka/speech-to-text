@@ -4,28 +4,32 @@ Lokale Windows-App für schnelle Sprache-zu-Text-Diktate.
 
 ## macOS
 
-Eine separate native macOS-App liegt unter `macos/`. Sie benötigt macOS 13
-oder neuer und die Apple Command Line Tools. Im Projektordner ausführen:
+Die macOS-Version verwendet dieselbe Qt/QML-Oberfläche und die gleiche
+Transkriptionslogik wie die Windows-App (Groq oder lokales Whisper). Sie wird
+mit Python 3.12 oder 3.13 auf einem Mac gebaut:
 
 ```sh
-xcode-select --install # falls die Tools noch fehlen
-bash macos/build.sh
-open "build/Speech to Text.app"
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-macos.txt
+PYTHON="$PWD/.venv/bin/python" bash macos/build.sh
+open "dist/Speech to Text.app"
 ```
 
-Beim ersten Start Zugriff auf Mikrofon und Spracherkennung erlauben. Sprache
-wählen, die Aufnahme starten und stoppen, dann den Text kopieren. Die App
-verlangt Apples lokale Spracherkennung; wenn diese für die Sprache oder das
-Gerät nicht verfügbar ist, wird keine Online-Erkennung als Ersatz verwendet.
-Eventuell muss das Sprachmodell zuerst in macOS verfügbar gemacht werden.
+Für lokales Whisper lädt die App beim ersten Einsatz das gewählte Modell aus
+dem Internet. macOS benötigt Mikrofonzugriff; das globale Kürzel und das
+Einfügen in andere Apps benötigen außerdem Bedienungshilfen und ggf.
+Automation für System Events. Die persönlichen Daten liegen unter
+`~/Library/Application Support/Speech to Text`.
 
-Ein ZIP der gebauten App steht nach erfolgreichem GitHub-Actions-Lauf als
-Artefakt **Speech-to-Text-macOS** bereit. Der Build ist ad hoc signiert,
-aber nicht von Apple notarisiert. Die macOS-App ist eine eigenständige
-Version: Sie übernimmt den Aufbau der Diktat-Startseite. Die Sprache wird
-unter **Einstellungen** gewählt. Verlauf und Wörterbuch sind noch nicht
-verfügbar; ihre Schaltflächen sind deaktiviert. Systemweite Tastenkombination,
-automatisches Einfügen und Groq-Anbindung fehlen ebenfalls noch.
+Die GitHub Actions stellen nach erfolgreichem Build ein ZIP als Artefakt
+bereit. Ohne Developer-ID-Signatur und Apple-Notarisierung kann macOS das
+Öffnen blockieren. Für eine regulär verteilbare Version sind ein Developer-ID-
+Zertifikat und die Notarisierung erforderlich.
+
+Windows-spezifische Funktionen sind auf macOS noch nicht verfügbar: exklusiver
+Mikrofonzugriff, Mediensteuerung und Lautstärkeabsenkung, Autostart,
+Korrekturerkennung und der Git-basierte App-Updater. Die zugehörigen Schalter
+sind deaktiviert. Verlauf, Wörterbuch und die manuelle Aufnahme sind verfügbar.
 
 ## Start
 

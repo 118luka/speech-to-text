@@ -1,7 +1,10 @@
 """Lokale Versions- und Startinformationen für App und Updater."""
 
 import json
-import msvcrt
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 from pathlib import Path
 import re
 import sys
@@ -37,6 +40,8 @@ def use_update_dependencies():
 
 
 def update_in_progress():
+    if msvcrt is None:
+        return False
     try:
         with (UPDATE_DIR / "lock").open("r+b") as lock:
             try:
@@ -58,3 +63,4 @@ def read_install_result():
             and isinstance(result.get("message"), str)):
         return result
     return {}
+

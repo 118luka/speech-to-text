@@ -68,9 +68,10 @@ class AudioRetentionTests(TestCase):
             working_copy.touch()
             timestamp = time.time() - 8 * 86_400
             os.utime(working_copy, (timestamp, timestamp))
-            with patch("stt.ROOT", root), patch("stt.RECORDINGS", recordings):
+            with patch("stt.ROOT", root), patch("stt.DATA_ROOT", root), patch("stt.RECORDINGS", recordings):
                 self.assertTrue(DesktopApp.prune_audio_archive())
                 self.assertFalse(working_copy.exists())
                 self.assertEqual({path.name for path in recordings.iterdir()}, {"stt-2.wav", "stt-3.wav", "eigene-datei.wav"})
                 self.assertTrue(DesktopApp.prune_audio_archive(1))
                 self.assertEqual({path.name for path in recordings.iterdir()}, {"stt-3.wav", "eigene-datei.wav"})
+

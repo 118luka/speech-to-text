@@ -5,24 +5,19 @@ if [[ "$(uname -s)" != Darwin ]]; then
   echo "This app must be built on macOS." >&2
   exit 1
 fi
-APP="${1:-build/Speech to Text.app}"
-mkdir -p "$APP/Contents/MacOS"
-cat > "$APP/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleName</key><string>Speech to Text</string>
-<key>CFBundleDisplayName</key><string>Speech to Text</string>
-<key>CFBundleIdentifier</key><string>com.speechtotext.macos</string>
-<key>CFBundleExecutable</key><string>SpeechToText</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>LSMinimumSystemVersion</key><string>13.0</string>
-<key>NSMicrophoneUsageDescription</key><string>Das Mikrofon wird für dein Diktat benötigt.</string>
-<key>NSSpeechRecognitionUsageDescription</key><string>Die Spracherkennung wandelt dein Diktat auf diesem Mac in Text um.</string>
-</dict></plist>
-PLIST
-swiftc -O -target "$(uname -m)-apple-macosx13.0" macos/SpeechToText.swift -o "$APP/Contents/MacOS/SpeechToText" -framework AppKit -framework AVFoundation -framework Speech
-codesign --force --deep --sign - "$APP"
+PYTHON="${PYTHON:-python3}"
+"$PYTHON" -m PyInstaller --noconfirm --clean --windowed \
+  --name 'Speech to Text' --osx-bundle-identifier 'com.speechtotext.desktop' \
+  --add-data 'stt.qml:.' --add-data 'icons:icons' --add-data 'models:models' \
+  --add-data 'stt-icon.png:.' --add-data 'VERSION:.' \
+  --collect-all whisper --collect-all tiktoken --collect-all sounddevice \
+  --collect-all onnxruntime --hidden-import pynput.keyboard._darwin \
+  stt_qt.py
+APP='dist/Speech to Text.app'
+/usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string Speech to Text needs microphone access for dictation.' "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Add :NSAppleEventsUsageDescription string Speech to Text uses System Events to paste your dictation.' "$APP/Contents/Info.plist"
+# Set a Developer ID Application identity to produce a distributable signature.
+# Notarization still requires an Apple Developer account and a separate submission.
+codesign --force --deep --sign "${MACOS_CODESIGN_IDENTITY:--}" "$APP"
+codesign --verify --deep --strict "$APP"
 echo "Built: $APP"

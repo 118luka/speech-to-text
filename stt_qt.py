@@ -17,7 +17,10 @@ import threading
 import time
 import unicodedata
 import wave
-import winreg
+try:
+    import winreg
+except ImportError:
+    winreg = None
 from ctypes import wintypes
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -65,7 +68,8 @@ class MediaPlaybackController:
         self._paused_source_id = None
 
     def pause(self):
-        self._executor.submit(self._pause_current_session)
+        if sys.platform != "darwin":
+            self._executor.submit(self._pause_current_session)
 
     def resume(self):
         self._executor.submit(self._resume_our_session)
@@ -501,7 +505,7 @@ class Backend(QObject):
         self._instance_socket = None
         self._active = self._claim_instance()
         if self._active:
-            if not self.exclusive_microphone_enabled():
+            if sys.platform != "darwin" and not self.exclusive_microphone_enabled():
                 threading.Thread(target=self._prepare_microphone, name="stt-microphone", daemon=True).start()
             self._retention_timer = QTimer(self, interval=15 * 60 * 1000)
             self._retention_timer.timeout.connect(self._prune_recordings)
@@ -509,8 +513,11 @@ class Backend(QObject):
             QTimer.singleShot(0, self._prune_recordings)
             threading.Thread(target=self._listen_for_second_start, daemon=True).start()
             threading.Thread(target=self._hotkey_loop, daemon=True).start()
-            threading.Thread(target=self._escape_watch_loop, daemon=True).start()
-            self._begin_update_check()
+            if sys.platform == "win32":
+                threading.Thread(target=self._escape_watch_loop, daemon=True).start()
+                self._begin_update_check()
+            else:
+                self._update_status = {"state": "unavailable", "message": "Updates für macOS über GitHub laden."}
 
     def _prepare_microphone(self):
         try:
@@ -560,6 +567,14 @@ class Backend(QObject):
                 break
 
     def _hotkey_loop(self):
+        if sys.platform == "darwin":
+            try:
+                from pynput import keyboard
+                with keyboard.GlobalHotKeys({"<ctrl>+<space>": self.requestToggle.emit}) as listener:
+                    listener.join()
+            except Exception:
+                logger.exception("Globales Tastenkürzel nicht verfügbar; Bedienung im Fenster bleibt möglich")
+            return
         user32 = ctypes.windll.user32
         if not user32.RegisterHotKey(None, 1, 0x0002, 0x20):
             return
@@ -602,6 +617,10 @@ class Backend(QObject):
         self.updateStatusChanged.emit()
 
     def _begin_update_check(self, interactive=False):
+        if sys.platform == "darwin":
+            self._update_status = {"state": "unavailable", "message": "Updates für macOS über GitHub laden."}
+            self.updateStatusChanged.emit()
+            return
         if self._update_check_running or self._update_status.get("state") == "installing":
             return
         self._update_check_running = True
@@ -839,15 +858,16 @@ class Backend(QObject):
             output = self._clean(raw)
             if not output:
                 raise NoSpeechDetected("Keine Sprache erkannt")
-            DesktopApp.copy_and_paste(output)
+            pasted = DesktopApp.copy_and_paste(output)
             audio_name = DesktopApp.archive_audio(audio_file, self.audio_retention_days())
             self.settings.setdefault("history", []).insert(0, {"at": time.time(), "text": output, "audio": audio_name, "duration": self.recorder.duration, "status": "fertig"})
             self._save()
             self.transcriptChanged.emit(output)
             self.historyChanged.emit()
-            self.stateChanged.emit("Fertig · Text eingefügt")
+            self.stateChanged.emit("Fertig · Text kopiert; Zugriff zum automatischen Einfügen prüfen" if pasted is False else "Fertig · Text eingefügt")
             self.modeChanged.emit("ready")
-            self.start_correction_watch(output)
+            if pasted is not False:
+                self.start_correction_watch(output)
         except NoSpeechDetected as error:
             self.stateChanged.emit(str(error))
             self.modeChanged.emit("ready")
@@ -1212,7 +1232,7 @@ class Backend(QObject):
 
     def start_correction_watch(self, transcript):
         self.correction_token += 1
-        if not self.settings.get("learning_enabled", True):
+        if sys.platform != "win32" or not self.settings.get("learning_enabled", True):
             return
         threading.Thread(
             target=self._watch_for_correction,
@@ -1361,6 +1381,8 @@ class Backend(QObject):
 
     @Slot(result=bool)
     def autostart_enabled(self):
+        if winreg is None:
+            return False
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY) as key:
                 return bool(winreg.QueryValueEx(key, AUTOSTART_VALUE)[0])
@@ -1372,6 +1394,8 @@ class Backend(QObject):
 
     @Slot(bool, result=bool)
     def set_autostart_enabled(self, enabled):
+        if winreg is None:
+            return False
         try:
             if enabled:
                 python = Path(sys.executable)
@@ -1397,7 +1421,7 @@ class Backend(QObject):
     def media_pause_enabled(self): return self.settings.get("pause_media", False)
 
     @Slot(result=bool)
-    def exclusive_microphone_enabled(self): return self.settings.get("exclusive_microphone", False)
+    def exclusive_microphone_enabled(self): return sys.platform == "win32" and self.settings.get("exclusive_microphone", False)
 
     @Slot(bool)
     def set_exclusive_microphone_enabled(self, enabled):
@@ -1473,7 +1497,7 @@ class Backend(QObject):
 
     @Slot()
     def open_microphone_settings(self):
-        QDesktopServices.openUrl(QUrl("ms-settings:privacy-microphone"))
+        QDesktopServices.openUrl(QUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone" if sys.platform == "darwin" else "ms-settings:privacy-microphone"))
 
     @Slot()
     def open_groq_keys(self):
@@ -1613,6 +1637,7 @@ def main():
         return 0
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("backend", backend)
+    engine.rootContext().setContextProperty("isMacOS", sys.platform == "darwin")
     engine.load(QUrl.fromLocalFile(str(ROOT / "stt.qml")))
     if not engine.rootObjects(): return 1
     backend.attach_window(engine.rootObjects()[0])
@@ -1623,7 +1648,10 @@ def main():
     backend.tray.setToolTip("Speech to Text")
     backend.tray.show()
     backend._fit_window_on_screen(force_center=True)
-    backend.hide_main()
+    if sys.platform == "darwin":
+        backend.show_main()
+    else:
+        backend.hide_main()
     if ready_file:
         QTimer.singleShot(0, backend, lambda: backend.acknowledge_update(ready_file))
     return app.exec()
@@ -1631,3 +1659,4 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

@@ -7,6 +7,7 @@ from collections import deque
 from difflib import SequenceMatcher
 import json
 import logging
+import os
 import re
 import shutil
 import socket
@@ -15,7 +16,10 @@ import sys
 import threading
 import time
 import wave
-import winsound
+try:
+    import winsound
+except ImportError:
+    winsound = None
 from ctypes import wintypes
 from pathlib import Path
 
@@ -25,13 +29,15 @@ from speech_detection import SAMPLE_RATE
 
 
 ROOT = Path(__file__).parent.resolve()
-CONFIG = ROOT / "desktop_settings.json"
-LOG = ROOT / "stt.log"
-RECORDINGS = ROOT / "recordings"
+DATA_ROOT = Path(os.environ.get("STT_DATA_DIR", str(Path.home() / "Library" / "Application Support" / "Speech to Text"))) if sys.platform == "darwin" else ROOT
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+CONFIG = DATA_ROOT / "desktop_settings.json"
+LOG = DATA_ROOT / "stt.log"
+RECORDINGS = DATA_ROOT / "recordings"
 CACHE = Path.home() / ".cache" / "whisper"
 DEFAULT_AUDIO_RETENTION_DAYS = 7
 AUDIO_RETENTION_OPTIONS = (1, 7, 28)
-APP_ICON = ROOT / "stt-icon.ico"
+APP_ICON = ROOT / ("stt-icon.png" if sys.platform == "darwin" else "stt-icon.ico")
 APP_ID = "fonpilot.speechtotext"
 SINGLE_INSTANCE_PORT = 48761
 # PortAudio error codes for paInvalidChannelCount and paInvalidSampleRate.
@@ -55,7 +61,8 @@ threading.excepthook = lambda args: log_unhandled(args.exc_type, args.exc_value,
 
 def run_ffmpeg_without_window(*args, **kwargs):
     """Verhindert das kurze Konsolenfenster von FFmpeg unter pythonw."""
-    kwargs.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)
+    if sys.platform == "win32":
+        kwargs.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)
     return subprocess.run(*args, **kwargs)
 
 
@@ -116,7 +123,24 @@ class Recorder:
     def _open_stream(self):
         import sounddevice as sd
 
-        return sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=self._capture)
+        try:
+            return sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=self._capture)
+        except sd.PortAudioError as error:
+            if sys.platform != "darwin" or len(error.args) < 2 or error.args[1] not in UNSUPPORTED_AUDIO_FORMAT:
+                raise
+        info = sd.query_devices(kind="input")
+        rate = info["default_samplerate"]
+        channels = max(1, min(2, info["max_input_channels"]))
+        from soxr import ResampleStream
+        resampler = ResampleStream(rate, SAMPLE_RATE, 1, dtype="float32") if rate != SAMPLE_RATE else None
+        def capture(data, frames, time_info, status):
+            mono = data.mean(axis=1, keepdims=True) if channels > 1 else data
+            if resampler is not None:
+                mono = resampler.resample_chunk(mono)
+            self._capture(mono, frames, time_info, status)
+        stream = sd.InputStream(samplerate=rate, channels=channels, dtype="float32", callback=capture)
+        self._resampler = resampler
+        return stream
 
     def _open_exclusive_stream(self):
         import sounddevice as sd
@@ -241,7 +265,7 @@ class Recorder:
         self.stop()
         frames, self.frames = self.frames, []
         self.duration = sum(len(frame) for frame in frames) / SAMPLE_RATE
-        path = ROOT / "last_recording.wav"
+        path = DATA_ROOT / "last_recording.wav"
         with wave.open(str(path), "wb") as output:
             output.setnchannels(1)
             output.setsampwidth(2)
@@ -262,7 +286,7 @@ class AudioDucker:
         self.previous_mute = None
 
     def apply(self, mode):
-        if mode == "Aus":
+        if mode == "Aus" or sys.platform != "win32":
             return
         from pycaw.pycaw import AudioUtilities
         volume = AudioUtilities.GetSpeakers().EndpointVolume
@@ -1289,7 +1313,7 @@ class DesktopApp:
     def prune_audio_archive(days=DEFAULT_AUDIO_RETENTION_DAYS):
         """Löscht abgelaufene App-Aufnahmen einschließlich der letzten Arbeitskopie."""
         cutoff = time.time() - days * 86_400
-        files = [ROOT / "last_recording.wav"]
+        files = [DATA_ROOT / "last_recording.wav"]
         files.extend(path for path in RECORDINGS.glob("stt-*.wav") if re.fullmatch(r"stt-\d+\.wav", path.name))
         removed = False
         for path in files:
@@ -1323,6 +1347,8 @@ class DesktopApp:
 
     @staticmethod
     def clear_clipboard():
+        if sys.platform == "darwin":
+            return
         try:
             from winrt.windows.applicationmodel.datatransfer import Clipboard
             Clipboard.clear()
@@ -1338,6 +1364,10 @@ class DesktopApp:
         if not isinstance(text, str) or not text.strip():
             raise RuntimeError("Whisper hat keinen Text erkannt")
         DesktopApp.copy_only(text)
+        if sys.platform == "darwin":
+            time.sleep(.18)
+            result = subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "v" using command down'], capture_output=True)
+            return result.returncode == 0
         time.sleep(.18)
         VK_CONTROL, VK_V, KEYUP = 0x11, 0x56, 0x0002
         user32 = ctypes.windll.user32
@@ -1348,6 +1378,9 @@ class DesktopApp:
     def copy_only(text):
         if not isinstance(text, str) or not text.strip():
             raise RuntimeError("Kein Text zum Kopieren vorhanden")
+        if sys.platform == "darwin":
+            subprocess.run(["/usr/bin/pbcopy"], input=text.encode("utf-8"), check=True)
+            return
         from winrt.windows.applicationmodel.datatransfer import Clipboard, ClipboardContentOptions, DataPackage
         package = DataPackage()
         package.set_text(text)
@@ -1415,3 +1448,4 @@ if __name__ == "__main__":
     # für die neue Qt-Oberfläche.
     from stt_qt import main
     raise SystemExit(main())
+

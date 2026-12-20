@@ -535,7 +535,7 @@ ApplicationWindow {
                         Item {
                             Column { width: parent.width; spacing: 12
                                 Text { text: "1. Mikrofon freigeben"; color: "#ececec"; font.pixelSize: 18; font.bold: true }
-                                Text { width: parent.width; text: "Windows fragt beim ersten Zugriff möglicherweise nach einer Freigabe. Falls dein Mikrofon nicht erkannt wird, öffne die Windows-Einstellungen und aktiviere den Mikrofonzugriff für Desktop-Apps."; color: "#b6b6b6"; font.pixelSize: 11; lineHeight: 1.25; wrapMode: Text.WordWrap }
+                                Text { width: parent.width; text: isMacOS ? "macOS fragt beim ersten Zugriff nach der Mikrofonfreigabe. Aktiviere sie bei Bedarf in den Systemeinstellungen." : "Windows fragt beim ersten Zugriff möglicherweise nach einer Freigabe. Falls dein Mikrofon nicht erkannt wird, öffne die Windows-Einstellungen und aktiviere den Mikrofonzugriff für Desktop-Apps."; color: "#b6b6b6"; font.pixelSize: 11; lineHeight: 1.25; wrapMode: Text.WordWrap }
                                 Row { spacing: 9
                                     MonoButton { id: openMicSettings; text: "Mikrofon-Einstellungen"; height: 38; onClicked: backend.open_microphone_settings(); }
                                     MonoButton { primary: true; id: testMic; text: "Mikrofon testen"; height: 38; onClicked: backend.test_microphone(); }
@@ -785,6 +785,7 @@ ApplicationWindow {
                                     onClicked: backend.save_settings(source.sources[source.currentIndex], apiKey.text)
                                 }
                                 SettingRow {
+                                    enabled: !isMacOS
                                     title: "Selbstverbesserung aktivieren"
                                     help: "Bis zu 90 Sekunden nach dem Diktat kann die App deine Korrekturen im aktiven Textfeld erkennen und daraus Wortregeln vorschlagen. Du bestätigst jede Regel selbst."
                                     SettingSwitch {
@@ -799,6 +800,7 @@ ApplicationWindow {
                             SettingsCard {
                                 title: "Ton beim Diktieren"
                                 SettingRow {
+                                    enabled: !isMacOS
                                     title: "Mikrofon beim Diktieren exklusiv nutzen"
                                     help: "Andere Apps wie Discord und Zoom erhalten während der Aufnahme kein Signal vom selben Mikrofon. Wähle dort das Windows-Standardmikrofon. Falls Windows den exklusiven Zugriff verweigert, startet die Aufnahme nicht."
                                     SettingSwitch {
@@ -809,6 +811,7 @@ ApplicationWindow {
                                     }
                                 }
                                 SettingRow {
+                                    enabled: !isMacOS
                                     title: "PC-Ton beim Sprechen"
                                     help: "Die App kann den PC-Ton während der Aufnahme leiser oder stumm stellen. Danach stellt sie die vorherige Lautstärke wieder her."
                                     SettingsSelect {
@@ -823,6 +826,7 @@ ApplicationWindow {
                                 }
 
                                 SettingRow {
+                                    enabled: !isMacOS
                                     title: "Musik beim Sprechen automatisch pausieren"
                                     help: "Pausiert Musik und Videos zu Beginn der Aufnahme und setzt sie danach fort. Das klappt mit Apps und Browsern, die sich über die Windows-Mediensteuerung bedienen lassen."
                                     SettingSwitch {
@@ -838,6 +842,7 @@ ApplicationWindow {
                             SettingsCard {
                                 title: "Start und Widget"
                                 SettingRow {
+                                    enabled: !isMacOS
                                     title: "Beim PC-Start automatisch öffnen"
                                     help: "Nach deiner Windows-Anmeldung startet die App minimiert. Das kleine Widget erscheint unten rechts."
                                     SettingSwitch {
@@ -1092,3 +1097,4 @@ ApplicationWindow {
     }
     onClosing: function(close) { close.accepted = false; backend.quit() }
 }
+

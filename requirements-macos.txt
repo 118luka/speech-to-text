@@ -1,0 +1,9 @@
+PySide6-Essentials>=6.8,<7
+PySide6-Addons>=6.8,<7
+numpy
+sounddevice
+soxr
+onnxruntime>=1.24,<2
+openai-whisper
+pynput
+pyinstaller>=6,<7
