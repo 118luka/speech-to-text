@@ -43,6 +43,8 @@ ApplicationWindow {
         appendHistory(backend.history())
     }
     onPageChanged: {
+        if (page !== "settings" && shortcutCaptureActive)
+            backend.cancel_shortcut_capture()
         if (page === "history") {
             refreshHistory()
         } else {
@@ -63,6 +65,9 @@ ApplicationWindow {
     property var correctionSuggestion: backend.correction_suggestion()
     property int retryingHistoryIndex: backend.retrying_history_index()
     property var updateStatus: backend.update_status()
+    property var shortcutRows: isMacOS ? backend.macos_shortcuts() : []
+    property bool shortcutCaptureActive: false
+    property string shortcutCaptureMessage: ""
     property int setupStep: 0
     property string onboardingMessage: ""
     Shortcut { sequence: "Esc"; onActivated: backend.cancel() }
@@ -343,6 +348,11 @@ ApplicationWindow {
         }
         function onRetryStateChanged() { window.retryingHistoryIndex = backend.retrying_history_index() }
         function onUpdateStatusChanged() { window.updateStatus = backend.update_status() }
+        function onShortcutsChanged() { window.shortcutRows = backend.macos_shortcuts() }
+        function onShortcutCaptureChanged(active, message) {
+            window.shortcutCaptureActive = active
+            window.shortcutCaptureMessage = message
+        }
     }
     Component.onCompleted: {
         if (backend.onboarding_needed())
@@ -415,7 +425,9 @@ ApplicationWindow {
                     }
                     Text {
                         width: parent.width; height: 40
-                        text: window.statusMessage || "Klicke zum Aufnehmen oder nutze Strg + Leertaste."
+                        text: window.statusMessage || (isMacOS && window.shortcutRows.length > 0
+                              ? "Klicke zum Aufnehmen oder nutze " + window.shortcutRows[0].label + "."
+                              : isMacOS ? "Klicke zum Aufnehmen." : "Klicke zum Aufnehmen oder nutze Strg + Leertaste.")
                         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignTop
                         color: window.muted; wrapMode: Text.WordWrap
                         font.family: "Segoe UI"; font.pixelSize: 13
@@ -794,6 +806,59 @@ ApplicationWindow {
                                         checked: backend.learning_enabled()
                                         onToggled: backend.set_learning_enabled(checked)
                                     }
+                                }
+                            }
+
+                            SettingsCard {
+                                objectName: "macosShortcutsCard"
+                                visible: isMacOS
+                                title: "Tastenkombinationen"
+                                Text {
+                                    width: parent.width
+                                    text: "Alle gespeicherten Tastenkombinationen starten oder stoppen das Diktat. Für globale Kürzel muss Speech to Text in den macOS-Bedienungshilfen erlaubt sein."
+                                    color: window.muted; font.pixelSize: 11; wrapMode: Text.WordWrap
+                                }
+                                Repeater {
+                                    model: window.shortcutRows
+                                    delegate: RowLayout {
+                                        required property var modelData
+                                        width: parent.width
+                                        Text {
+                                            text: modelData.label
+                                            color: window.foreground; font.pixelSize: 13
+                                            Layout.fillWidth: true
+                                        }
+                                        MonoButton {
+                                            text: "Entfernen"; height: 32
+                                            Accessible.name: modelData.label + " entfernen"
+                                            onClicked: backend.remove_macos_shortcut(modelData.spec)
+                                        }
+                                    }
+                                }
+                                Text {
+                                    visible: window.shortcutRows.length === 0
+                                    text: "Keine Tastenkombinationen gespeichert."
+                                    color: window.muted; font.pixelSize: 11
+                                }
+                                MonoButton {
+                                    id: recordShortcut
+                                    objectName: "recordShortcutButton"
+                                    width: parent.width; height: 38
+                                    text: window.shortcutCaptureActive ? "Aufzeichnung abbrechen" : "Tastenkombination hinzufügen"
+                                    onClicked: {
+                                        if (window.shortcutCaptureActive) backend.cancel_shortcut_capture()
+                                        else { forceActiveFocus(); backend.begin_shortcut_capture() }
+                                    }
+                                    onActiveFocusChanged: {
+                                        if (!activeFocus && window.shortcutCaptureActive)
+                                            backend.cancel_shortcut_capture()
+                                    }
+                                }
+                                Text {
+                                    objectName: "shortcutCaptureMessage"
+                                    width: parent.width
+                                    text: window.shortcutCaptureMessage || "Halte Ctrl, Option, Shift oder ⌘ und drücke eine Taste. F-Tasten gehen auch allein."
+                                    color: window.muted; font.pixelSize: 11; wrapMode: Text.WordWrap
                                 }
                             }
 

@@ -31,7 +31,7 @@ if __name__ == "__main__" and not os.environ.get("STT_UPDATE_OWNED_LAUNCH") and 
     raise SystemExit(0)
 use_update_dependencies()
 
-from PySide6.QtCore import QEasingCurve, QObject, QPoint, QPointF, QRectF, QSettings, QTimer, Qt, QUrl, QVariantAnimation, Signal, Slot
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRectF, QSettings, QTimer, Qt, QUrl, QVariantAnimation, Signal, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPen, QWindow
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtQml import QQmlApplicationEngine
@@ -41,6 +41,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget, QLabel, QP
 from dictation_cleanup import resolve_self_corrections
 from groq_dictation import GroqClient, GroqParts, GroqUnavailable
 from live_dictation import LiveDictation
+from macos_shortcuts import MacShortcutDispatcher, shortcut_from_event, valid_shortcuts
 from speech_detection import SAMPLE_RATE, prepare_speech, speech_detector
 from stt import APP_ID, APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
 from stt import AUDIO_RETENTION_OPTIONS, DEFAULT_AUDIO_RETENTION_DAYS, ExclusiveMicrophoneError
@@ -451,12 +452,21 @@ class Backend(QObject):
     retryStateChanged = Signal()
     updateStatusChanged = Signal()
     updateCheckFinished = Signal(dict)
+    shortcutsChanged = Signal()
+    shortcutCaptureChanged = Signal(bool, str)
 
     def __init__(self, app: QApplication):
         super().__init__()
         self.app = app
         self.settings = read_config()
         self._settings_lock = threading.Lock()
+        self._shortcut_lock = threading.Lock()
+        self._shortcut_capture = False
+        self._shortcut_revision = 0
+        self._shortcuts = valid_shortcuts(self.settings.get("macos_shortcuts"))
+        self._hotkey_listener = None
+        if sys.platform == "darwin":
+            app.installEventFilter(self)
         self.recorder = Recorder()
         self.ducker = AudioDucker()
         self.media = MediaPlaybackController()
@@ -570,10 +580,39 @@ class Backend(QObject):
         if sys.platform == "darwin":
             try:
                 from pynput import keyboard
-                with keyboard.GlobalHotKeys({"<ctrl>+<space>": self.requestToggle.emit}) as listener:
-                    listener.join()
+                from ApplicationServices import AXIsProcessTrusted
+                if not AXIsProcessTrusted():
+                    self.stateChanged.emit("Globale Tastenkürzel benötigen Bedienungshilfen-Zugriff in den Systemeinstellungen.")
+                revision = -1
+                dispatcher = None
+
+                def activate():
+                    with self._shortcut_lock:
+                        allowed = self._active and not self._shortcut_capture
+                    if allowed:
+                        self.requestToggle.emit()
+
+                def handle(key, pressed):
+                    nonlocal revision
+                    with self._shortcut_lock:
+                        if revision != self._shortcut_revision:
+                            dispatcher.replace(self._shortcuts)
+                            revision = self._shortcut_revision
+                        capturing = self._shortcut_capture
+                    if not capturing:
+                        dispatcher.feed(key, pressed)
+
+                listener = keyboard.Listener(on_press=lambda key: handle(key, True),
+                                             on_release=lambda key: handle(key, False))
+                dispatcher = MacShortcutDispatcher(keyboard, listener.canonical, activate)
+                self._hotkey_listener = listener
+                listener.start()
+                listener.join()
             except Exception:
                 logger.exception("Globales Tastenkürzel nicht verfügbar; Bedienung im Fenster bleibt möglich")
+                self.stateChanged.emit("Globale Tastenkürzel nicht verfügbar. Prüfe die Bedienungshilfen-Freigabe.")
+            finally:
+                self._hotkey_listener = None
             return
         user32 = ctypes.windll.user32
         if not user32.RegisterHotKey(None, 1, 0x0002, 0x20):
@@ -583,6 +622,80 @@ class Backend(QObject):
             if msg.message == 0x0312:
                 self.requestToggle.emit()
         user32.UnregisterHotKey(None, 1)
+
+    @Slot(result="QVariantList")
+    def macos_shortcuts(self):
+        with self._shortcut_lock:
+            return [dict(item) for item in self._shortcuts]
+
+    @Slot()
+    def begin_shortcut_capture(self):
+        if sys.platform != "darwin":
+            return
+        with self._shortcut_lock:
+            self._shortcut_capture = True
+            self._shortcut_revision += 1
+        self.shortcutCaptureChanged.emit(True, "Tastenkombination drücken · Esc zum Abbrechen")
+
+    @Slot()
+    def cancel_shortcut_capture(self):
+        with self._shortcut_lock:
+            self._shortcut_capture = False
+            self._shortcut_revision += 1
+        self.shortcutCaptureChanged.emit(False, "")
+
+    @Slot(str)
+    def remove_macos_shortcut(self, spec):
+        with self._shortcut_lock:
+            updated = [item for item in self._shortcuts if item["spec"] != spec]
+            if len(updated) == len(self._shortcuts):
+                return
+            self._shortcuts = updated
+            self._shortcut_revision += 1
+            self.settings["macos_shortcuts"] = [dict(item) for item in updated]
+        self._save()
+        self.shortcutsChanged.emit()
+
+    def eventFilter(self, watched, event):
+        if sys.platform != "darwin" or not self._shortcut_capture:
+            return super().eventFilter(watched, event)
+        if event.type() == QEvent.ApplicationDeactivate:
+            self.cancel_shortcut_capture()
+            return super().eventFilter(watched, event)
+        if event.type() == QEvent.ShortcutOverride:
+            event.accept()
+            return True
+        if event.type() != QEvent.KeyPress:
+            return super().eventFilter(watched, event)
+        if event.isAutoRepeat():
+            return True
+        if event.key() == Qt.Key_Escape and event.modifiers() == Qt.NoModifier:
+            self.cancel_shortcut_capture()
+            return True
+        try:
+            result = shortcut_from_event(event.key(), event.modifiers().value, event.nativeVirtualKey())
+        except ValueError as error:
+            self.shortcutCaptureChanged.emit(True, str(error))
+            return True
+        if result is None:
+            return True
+        spec, label = result
+        with self._shortcut_lock:
+            if any(item["spec"] == spec for item in self._shortcuts):
+                duplicate = True
+            else:
+                duplicate = False
+                self._shortcuts.append({"spec": spec, "label": label})
+                self.settings["macos_shortcuts"] = [dict(item) for item in self._shortcuts]
+                self._shortcut_capture = False
+                self._shortcut_revision += 1
+        if duplicate:
+            self.shortcutCaptureChanged.emit(True, "Diese Tastenkombination ist bereits gespeichert.")
+        else:
+            self._save()
+            self.shortcutsChanged.emit()
+            self.shortcutCaptureChanged.emit(False, "Tastenkombination gespeichert: " + label)
+        return True
 
     def _escape_watch_loop(self):
         """Esc wird systemweit erkannt, ohne es anderen Programmen wegzunehmen."""
@@ -1601,6 +1714,8 @@ class Backend(QObject):
             self._live_dictation.cancel()
         self._active = False
         self._recording_event.set()
+        if self._hotkey_listener:
+            self._hotkey_listener.stop()
         try:
             self.recorder.close()
         except Exception:

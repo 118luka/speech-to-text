@@ -18,8 +18,13 @@ open "dist/Speech to Text.app"
 Für lokales Whisper lädt die App beim ersten Einsatz das gewählte Modell aus
 dem Internet. macOS benötigt Mikrofonzugriff; das globale Kürzel und das
 Einfügen in andere Apps benötigen außerdem Bedienungshilfen und ggf.
-Automation für System Events. Die persönlichen Daten liegen unter
-`~/Library/Application Support/Speech to Text`.
+Automation für System Events. Unter **Einstellungen → Tastenkombinationen**
+kannst du mehrere Kürzel hinzufügen: Klicke auf **Tastenkombination
+hinzufügen** und drücke die gewünschte Kombination. Mit **Entfernen** löschst
+du sie wieder. Für globale Kürzel muss Speech to Text in den macOS-
+Bedienungshilfen erlaubt sein; manche systemweit reservierte Kombinationen
+können von macOS oder anderen Apps abgefangen werden. Die persönlichen Daten
+liegen unter `~/Library/Application Support/Speech to Text`.
 
 Die GitHub Actions stellen nach erfolgreichem Build ein ZIP als Artefakt
 bereit. Ohne Developer-ID-Signatur und Apple-Notarisierung kann macOS das
