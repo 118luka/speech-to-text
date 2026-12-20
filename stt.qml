@@ -799,6 +799,16 @@ ApplicationWindow {
                             SettingsCard {
                                 title: "Ton beim Diktieren"
                                 SettingRow {
+                                    title: "Mikrofon beim Diktieren exklusiv nutzen"
+                                    help: "Andere Apps wie Discord und Zoom erhalten während der Aufnahme kein Signal vom selben Mikrofon. Wähle dort das Windows-Standardmikrofon. Falls Windows den exklusiven Zugriff verweigert, startet die Aufnahme nicht."
+                                    SettingSwitch {
+                                        objectName: "exclusiveMicrophoneSwitch"
+                                        Accessible.name: "Mikrofon beim Diktieren exklusiv nutzen"
+                                        checked: backend.exclusive_microphone_enabled()
+                                        onToggled: backend.set_exclusive_microphone_enabled(checked)
+                                    }
+                                }
+                                SettingRow {
                                     title: "PC-Ton beim Sprechen"
                                     help: "Die App kann den PC-Ton während der Aufnahme leiser oder stumm stellen. Danach stellt sie die vorherige Lautstärke wieder her."
                                     SettingsSelect {

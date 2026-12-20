@@ -40,7 +40,7 @@ from groq_dictation import GroqClient, GroqParts, GroqUnavailable
 from live_dictation import LiveDictation
 from speech_detection import SAMPLE_RATE, prepare_speech, speech_detector
 from stt import APP_ID, APP_ICON, CACHE, CONFIG, FILLERS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
-from stt import AUDIO_RETENTION_OPTIONS, DEFAULT_AUDIO_RETENTION_DAYS
+from stt import AUDIO_RETENTION_OPTIONS, DEFAULT_AUDIO_RETENTION_DAYS, ExclusiveMicrophoneError
 from update_manager import UpdateManager
 
 
@@ -437,6 +437,7 @@ class Backend(QObject):
     rulesChanged = Signal()
     requestToggle = Signal()
     requestCancel = Signal()
+    exclusiveMicrophoneLost = Signal(int)
     requestShow = Signal()
     requestSuggestion = Signal(str, str)
     errorOccurred = Signal(str, bool)
@@ -494,12 +495,14 @@ class Backend(QObject):
         self.tray = None
         self.requestToggle.connect(self.toggle)
         self.requestCancel.connect(self.cancel)
+        self.exclusiveMicrophoneLost.connect(self._exclusive_microphone_lost, Qt.QueuedConnection)
         self.requestShow.connect(self.show_main)
         self.requestSuggestion.connect(self._set_suggestion)
         self._instance_socket = None
         self._active = self._claim_instance()
         if self._active:
-            threading.Thread(target=self._prepare_microphone, name="stt-microphone", daemon=True).start()
+            if not self.exclusive_microphone_enabled():
+                threading.Thread(target=self._prepare_microphone, name="stt-microphone", daemon=True).start()
             self._retention_timer = QTimer(self, interval=15 * 60 * 1000)
             self._retention_timer.timeout.connect(self._prune_recordings)
             self._retention_timer.start()
@@ -688,8 +691,7 @@ class Backend(QObject):
             self.recording = False
             self._recording_event.clear()
             self._microphone_watch_token += 1
-            self.ducker.restore()
-            self.media.resume()
+            self._restore_recording_controls()
             self.recordingChanged.emit(False)
             self.modeChanged.emit("working")
             self.stateChanged.emit("Text wird verarbeitet …")
@@ -697,8 +699,9 @@ class Backend(QObject):
             return
         if self._processing or self._retrying_history_index >= 0 or self._microphone_test_active:
             return
+        exclusive = self.exclusive_microphone_enabled()
         try:
-            self.recorder.start()
+            self.recorder.start(exclusive=exclusive)
             self._recording_source = self.current_source()
             key = self.current_api_key().strip()
             if key and self._recording_source != "Lokal (Whisper)":
@@ -717,8 +720,9 @@ class Backend(QObject):
             watch_token = self._microphone_watch_token
             self.recordingChanged.emit(True)
             self.modeChanged.emit("recording")
-            self.stateChanged.emit("Aufnahme läuft")
-            threading.Thread(target=self._watch_microphone_signal, args=(watch_token,), daemon=True).start()
+            status = "Aufnahme läuft · Mikrofon exklusiv" if exclusive else "Aufnahme läuft"
+            self.stateChanged.emit(status)
+            threading.Thread(target=self._watch_microphone_signal, args=(watch_token, exclusive, status), daemon=True).start()
             QTimer.singleShot(0, lambda: self._apply_recording_controls(watch_token))
         except Exception as error:
             logger.exception("Aufnahme konnte nicht gestartet werden")
@@ -730,7 +734,8 @@ class Backend(QObject):
                 self.recorder.stop()
             except Exception:
                 logger.exception("Mikrofon konnte nach dem Startfehler nicht freigegeben werden")
-            self.errorOccurred.emit("Aufnahme konnte nicht gestartet werden.", False)
+            message = str(error) if isinstance(error, ExclusiveMicrophoneError) else "Aufnahme konnte nicht gestartet werden."
+            self.errorOccurred.emit(message, False)
             self.media.resume()
             self.stateChanged.emit(f"Mikrofonfehler: {error}")
             self.modeChanged.emit("error")
@@ -746,6 +751,13 @@ class Backend(QObject):
         if self.settings.get("pause_media", False):
             self.media.pause()
 
+    def _restore_recording_controls(self):
+        try:
+            self.ducker.restore()
+        except Exception:
+            logger.exception("Audio-Absenkung konnte nicht beendet werden")
+        self.media.resume()
+
     @Slot()
     def cancel(self):
         """Esc beendet eine Aufnahme ohne Einfügen, behält das Audio aber für später."""
@@ -759,8 +771,7 @@ class Backend(QObject):
                 self._live_dictation.cancel()
                 self._live_dictation = None
             self._recording_parts = None
-            self.ducker.restore()
-            self.media.resume()
+            self._restore_recording_controls()
             audio_file = self.recorder.stop_to_file()
             audio_name = DesktopApp.archive_audio(audio_file, self.audio_retention_days())
             self.settings.setdefault("history", []).insert(0, {
@@ -774,7 +785,17 @@ class Backend(QObject):
         except Exception as error:
             self.stateChanged.emit(f"Abbruchfehler: {error}"); self.modeChanged.emit("error")
 
-    def _watch_microphone_signal(self, token):
+    @Slot(int)
+    def _exclusive_microphone_lost(self, token):
+        if not self.recording or token != self._microphone_watch_token:
+            return
+        self.cancel()
+        message = "Exklusiver Mikrofonzugriff wurde unterbrochen."
+        self.stateChanged.emit(message)
+        self.errorOccurred.emit(message, False)
+        self.modeChanged.emit("error")
+
+    def _watch_microphone_signal(self, token, exclusive, status):
         """Warnt erst nach einigen Sekunden ohne jedes Eingangssignal.
 
         Stille und ein stummgeschaltetes Mikrofon lassen sich technisch nicht
@@ -789,12 +810,15 @@ class Backend(QObject):
             logger.exception("Spracherkennung konnte nicht vorgeladen werden")
         warning_visible = False
         while self.recording and token == self._microphone_watch_token:
+            if exclusive and not self.recorder.is_active():
+                self.exclusiveMicrophoneLost.emit(token)
+                return
             if self.recorder.level >= 0.00035:
                 quiet_since = time.monotonic()
                 if warning_visible:
                     warning_visible = False
                     self.modeChanged.emit("recording")
-                    self.stateChanged.emit("Aufnahme läuft")
+                    self.stateChanged.emit(status)
             elif not warning_visible and time.monotonic() - quiet_since >= 3.0:
                 warning_visible = True
                 self.modeChanged.emit("microphone_warning")
@@ -1372,6 +1396,14 @@ class Backend(QObject):
     @Slot(result=bool)
     def media_pause_enabled(self): return self.settings.get("pause_media", False)
 
+    @Slot(result=bool)
+    def exclusive_microphone_enabled(self): return self.settings.get("exclusive_microphone", False)
+
+    @Slot(bool)
+    def set_exclusive_microphone_enabled(self, enabled):
+        self.settings["exclusive_microphone"] = enabled
+        self._save()
+
     @Slot(bool)
     def set_media_pause_enabled(self, enabled):
         self.settings["pause_media"] = enabled
@@ -1452,12 +1484,13 @@ class Backend(QObject):
         if self.recording or self._processing or self._retrying_history_index >= 0 or self._microphone_test_active:
             return
         try:
-            self.recorder.start()
+            self.recorder.start(exclusive=self.exclusive_microphone_enabled())
             self._microphone_test_active = True
             self.stateChanged.emit("Mikrofon wird getestet – sprich kurz etwas …")
             QTimer.singleShot(1500, self._finish_microphone_test)
         except Exception as error:
-            self.stateChanged.emit(f"Mikrofon wurde nicht erkannt: {error}")
+            self.stateChanged.emit(str(error) if isinstance(error, ExclusiveMicrophoneError)
+                                   else f"Mikrofon wurde nicht erkannt: {error}")
 
     def _finish_microphone_test(self):
         try:

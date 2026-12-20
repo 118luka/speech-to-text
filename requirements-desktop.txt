@@ -1,5 +1,6 @@
 openai-whisper
 sounddevice
+soxr
 numpy
 winrt-Windows.ApplicationModel.DataTransfer
 winrt-Windows.Media.Control

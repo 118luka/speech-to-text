@@ -21,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
+from speech_detection import SAMPLE_RATE
+
 
 ROOT = Path(__file__).parent.resolve()
 CONFIG = ROOT / "desktop_settings.json"
@@ -32,6 +34,8 @@ AUDIO_RETENTION_OPTIONS = (1, 7, 28)
 APP_ICON = ROOT / "stt-icon.ico"
 APP_ID = "fonpilot.speechtotext"
 SINGLE_INSTANCE_PORT = 48761
+# PortAudio error codes for paInvalidChannelCount and paInvalidSampleRate.
+UNSUPPORTED_AUDIO_FORMAT = {-9998, -9997}
 FILLERS = [r"\b(?:ähm+|äh|ehm+|ähh+|hm+|mhm)\b", r"\b(?:quasi|sozusagen)\b"]
 
 logging.basicConfig(
@@ -74,6 +78,7 @@ def read_config():
     defaults = {
         "model": "base", "transcription_source": "Groq (schnell & genau)", "groq_api_key": "",
         "audio_duck": "Aus", "pause_media": False, "learning_enabled": True, "voice_commands": True,
+        "exclusive_microphone": False,
         "onboarding_completed": False,
         "replacements": {"Asai": "Acai"}, "history": [],
         "audio_retention_days": DEFAULT_AUDIO_RETENTION_DAYS,
@@ -86,6 +91,10 @@ def read_config():
     return defaults
 
 
+class ExclusiveMicrophoneError(RuntimeError):
+    pass
+
+
 class Recorder:
     def __init__(self):
         logger.info("STT gestartet")
@@ -96,6 +105,7 @@ class Recorder:
         self.duration = 0.0
         self._stream_lock = threading.Lock()
         self._closed = False
+        self._resampler = None
 
     def prepare(self):
         """Öffnet den ersten Stream, ohne Audio aufzunehmen."""
@@ -106,9 +116,49 @@ class Recorder:
     def _open_stream(self):
         import sounddevice as sd
 
-        return sd.InputStream(samplerate=16000, channels=1, dtype="float32", callback=self._capture)
+        return sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=self._capture)
 
-    def start(self):
+    def _open_exclusive_stream(self):
+        import sounddevice as sd
+
+        wasapi = next((api for api in sd.query_hostapis() if api["name"] == "Windows WASAPI"), None)
+        if wasapi is None or wasapi["default_input_device"] < 0:
+            raise ExclusiveMicrophoneError("Windows hat kein Standardmikrofon für den Exklusivmodus.")
+
+        device = wasapi["default_input_device"]
+        options = dict(device=device, dtype="float32", extra_settings=sd.WasapiSettings(exclusive=True))
+        try:
+            return sd.InputStream(samplerate=SAMPLE_RATE, channels=1, callback=self._capture, **options)
+        except sd.PortAudioError as error:
+            # Nur bei einem nicht unterstützten Format auf die Geräterate ausweichen.
+            if len(error.args) < 2 or error.args[1] not in UNSUPPORTED_AUDIO_FORMAT:
+                raise
+
+        info = sd.query_devices(device)
+        rate = info["default_samplerate"]
+        for channels in sorted({1, info["max_input_channels"]}):
+            resampler = None
+            if rate != SAMPLE_RATE:
+                from soxr import ResampleStream
+
+                resampler = ResampleStream(rate, SAMPLE_RATE, 1, dtype="float32")
+
+            def capture(data, frames, time_info, status):
+                mono = data.mean(axis=1, keepdims=True) if channels > 1 else data
+                if resampler is not None:
+                    mono = resampler.resample_chunk(mono)
+                self._capture(mono, frames, time_info, status)
+
+            try:
+                stream = sd.InputStream(samplerate=rate, channels=channels, callback=capture, **options)
+            except sd.PortAudioError as error:
+                if channels == info["max_input_channels"] or len(error.args) < 2 or error.args[1] not in UNSUPPORTED_AUDIO_FORMAT:
+                    raise
+            else:
+                self._resampler = resampler
+                return stream
+
+    def start(self, *, exclusive=False):
         import sounddevice as sd
 
         with self._stream_lock:
@@ -117,6 +167,21 @@ class Recorder:
             self.frames = []
             self.level = 0.0
             self.waveform.clear()
+            if exclusive:
+                self._close_stream()
+                try:
+                    self.stream = self._open_exclusive_stream()
+                    self.stream.start()
+                except Exception as error:
+                    self._close_stream()
+                    if not isinstance(error, sd.PortAudioError):
+                        raise
+                    raise ExclusiveMicrophoneError(
+                        "Exklusiver Mikrofonzugriff nicht verfügbar. Prüfe in Windows den Exklusivmodus "
+                        "und den Vorrang für exklusive Anwendungen."
+                    ) from error
+                return
+
             prepared = self.stream is not None
             if not prepared:
                 self.stream = self._open_stream()
@@ -136,25 +201,36 @@ class Recorder:
 
     def _close_stream(self):
         stream, self.stream = self.stream, None
+        self._resampler = None
         if stream is not None:
             stream.close()
 
     def _capture(self, data, frames, time_info, status):
+        if not len(data):
+            return
         self.frames.append(data.copy())
         self.level = float(np.sqrt(np.mean(np.square(data))))
         # Kurze tatsächliche RMS-Ausschnitte für die Live-Wellenform im Orb.
         # Es werden nur Pegelwerte, kein weiteres Audio gespeichert.
-        for part in np.array_split(np.abs(data[:, 0]), 6):
+        for part in np.array_split(data[:, 0], min(6, len(data))):
             self.waveform.append(float(np.sqrt(np.mean(np.square(part)))))
 
     def stop(self):
         with self._stream_lock:
             if self.stream is not None:
+                resampler = self._resampler
                 try:
                     if self.stream.active:
                         self.stream.stop()
                 finally:
                     self._close_stream()
+                if resampler is not None:
+                    tail = resampler.resample_chunk(np.empty((0, 1), dtype=np.float32), last=True)
+                    self._capture(tail, len(tail), None, None)
+
+    def is_active(self):
+        with self._stream_lock:
+            return self.stream is not None and self.stream.active
 
     def close(self):
         with self._stream_lock:
@@ -164,12 +240,12 @@ class Recorder:
     def stop_to_file(self) -> Path:
         self.stop()
         frames, self.frames = self.frames, []
-        self.duration = sum(len(frame) for frame in frames) / 16000
+        self.duration = sum(len(frame) for frame in frames) / SAMPLE_RATE
         path = ROOT / "last_recording.wav"
         with wave.open(str(path), "wb") as output:
             output.setnchannels(1)
             output.setsampwidth(2)
-            output.setframerate(16000)
+            output.setframerate(SAMPLE_RATE)
             for frame in frames:
                 pcm = (np.clip(frame, -1, 1) * 32767).astype(np.int16)
                 output.writeframesraw(pcm.tobytes())
