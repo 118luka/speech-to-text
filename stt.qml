@@ -766,6 +766,32 @@ ApplicationWindow {
                                     }
                                 }
 
+                                SettingRow {
+                                    visible: source.currentIndex === 0
+                                    title: "Groq-Sprachmodell"
+                                    help: "Versuche Large-v3 bei undeutlichen Diktaten. Turbo ist schneller und bei kostenpflichtiger Nutzung günstiger."
+                                    SettingsSelect {
+                                        id: groqModel
+                                        objectName: "groqModel"
+                                        Accessible.name: "Groq-Sprachmodell"
+                                        model: ["Large-v3", "Large-v3 Turbo"]
+                                        property var models: ["whisper-large-v3", "whisper-large-v3-turbo"]
+                                        currentIndex: Math.max(0, models.indexOf(backend.current_groq_model()))
+                                    }
+                                }
+                                SettingRow {
+                                    visible: source.currentIndex === 1
+                                    title: "Lokales Whisper-Modell"
+                                    help: "Größere Modelle brauchen mehr Arbeitsspeicher und Zeit. Whisper lädt das gewählte Modell bei der ersten Verwendung herunter."
+                                    SettingsSelect {
+                                        id: localModel
+                                        objectName: "localModel"
+                                        Accessible.name: "Lokales Whisper-Modell"
+                                        model: ["base", "small", "medium", "large-v3"]
+                                        currentIndex: Math.max(0, model.indexOf(backend.current_local_model()))
+                                    }
+                                }
+
                                 Column {
                                     width: parent.width
                                     spacing: 6
@@ -792,9 +818,11 @@ ApplicationWindow {
                                 }
 
                                 MonoButton {
-                                    text: "Diktatmodus und Schlüssel speichern"
+                                    objectName: "saveDictationSettings"
+                                    text: "Diktateinstellungen speichern"
                                     width: parent.width; height: 34
-                                    onClicked: backend.save_settings(source.sources[source.currentIndex], apiKey.text)
+                                    onClicked: backend.save_settings(source.sources[source.currentIndex], apiKey.text,
+                                                                     groqModel.models[groqModel.currentIndex], localModel.currentText)
                                 }
                                 SettingRow {
                                     enabled: !isMacOS

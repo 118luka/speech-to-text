@@ -1,6 +1,6 @@
 # Speech to Text (STT)
 
-Lokale Windows-App für schnelle Sprache-zu-Text-Diktate.
+Desktop-App f?r Windows und macOS für schnelle Sprache-zu-Text-Diktate.
 
 ## macOS
 
@@ -28,7 +28,7 @@ Bedienungshilfen erlaubt sein; manche systemweit reservierte Kombinationen
 können von macOS oder anderen Apps abgefangen werden. Die persönlichen Daten
 liegen unter `~/Library/Application Support/Speech to Text`.
 
-Die GitHub Actions stellen nach erfolgreichem Build ein ZIP als Artefakt
+GitHub Actions stellt nach erfolgreichem Build ein ZIP f?r Apple Silicon als Artefakt
 bereit. Ohne Developer-ID-Signatur und Apple-Notarisierung kann macOS das
 Öffnen blockieren. Für eine regulär verteilbare Version sind ein Developer-ID-
 Zertifikat und die Notarisierung erforderlich.
@@ -48,9 +48,9 @@ Die Windows-Verknüpfung `Speech to Text` auf dem Desktop doppelklicken. Sie sta
 2. `Strg + Leertaste` drücken und sprechen.
 3. Nochmals `Strg + Leertaste` drücken.
 
-STT transkribiert lokal, entfernt Füllwörter, wendet deine Wortregeln an, kopiert den Text in die Zwischenablage und fügt ihn automatisch an der Cursorposition ein.
+STT transkribiert mit Groq oder lokal mit Whisper, entfernt Füllwörter, wendet deine Wortregeln an, kopiert den Text in die Zwischenablage und fügt ihn automatisch an der Cursorposition ein.
 
-`base` ist voreingestellt für Geschwindigkeit. In der App kann `small` gewählt werden, wenn die Genauigkeit wichtiger ist.
+Für Groq ist **Large-v3** voreingestellt. Unter **Einstellungen → Diktat** kannst du das schnellere **Large-v3 Turbo** wählen, das bei kostenpflichtiger Nutzung günstiger ist. Im lokalen Modus stehen `base`, `small`, `medium` und `large-v3` zur Wahl. Größere lokale Modelle brauchen mehr Arbeitsspeicher und Zeit und werden bei der ersten Verwendung heruntergeladen.
 
 Unter **Einstellungen → Ton beim Diktieren** kannst du **Mikrofon beim Diktieren exklusiv nutzen** einschalten. Speech to Text reserviert dann während der Aufnahme das Windows-Standardmikrofon und gibt es beim Beenden oder Abbrechen wieder frei. Wähle in Discord oder Zoom dasselbe Mikrofon. Wenn Windows den Zugriff verweigert, prüfe in den Eigenschaften des Mikrofons unter **Erweitert**, ob der Exklusivmodus und der Vorrang für exklusive Anwendungen aktiviert sind.
 

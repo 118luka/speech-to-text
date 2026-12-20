@@ -6,8 +6,9 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from dictation_cleanup import resolve_self_corrections
-from groq_dictation import GroqParts, GroqUnavailable
+from groq_dictation import GROQ_DEFAULT_MODEL, GROQ_TURBO_MODEL, GroqParts, GroqUnavailable
 from stt import DesktopApp
+from stt_qt import Backend
 
 
 class SelfCorrectionTests(TestCase):
@@ -28,6 +29,29 @@ class SelfCorrectionTests(TestCase):
 
 
 class GroqPartsTests(TestCase):
+    def test_retry_reuses_only_parts_from_the_selected_model(self):
+        completed = [{"sha256": "digest", "text": "Teiltranskript"}]
+        for saved_model, selected_model, expected in (
+            (None, GROQ_TURBO_MODEL, completed),
+            (None, GROQ_DEFAULT_MODEL, []),
+            (GROQ_DEFAULT_MODEL, GROQ_DEFAULT_MODEL, completed),
+            (GROQ_DEFAULT_MODEL, GROQ_TURBO_MODEL, []),
+        ):
+            with self.subTest(saved_model=saved_model, selected_model=selected_model):
+                entry = {"groq_parts": completed, "status": "fehlgeschlagen"}
+                if saved_model is not None:
+                    entry["groq_model"] = saved_model
+                backend = Mock(settings={"history": [entry]})
+                backend._clean.side_effect = lambda text: text
+                backend._transcribe_audio.return_value = "Neues Transkript"
+
+                Backend._retry_audio(backend, 0, Path("test.wav"), "Groq (schnell & genau)", selected_model)
+
+                parts = backend._transcribe_audio.call_args.kwargs["parts"]
+                self.assertEqual(parts.model, selected_model)
+                self.assertEqual(parts.completed, expected)
+                self.assertEqual(entry, {"text": "Neues Transkript", "status": "fertig"})
+
     def test_only_failed_part_is_retried_and_checked_parts_can_be_reused(self):
         notice = Mock()
         cancelled = lambda: False

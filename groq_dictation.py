@@ -18,6 +18,9 @@ from dictation_cleanup import resolve_self_corrections, unparsed_repairs
 
 
 API_HOST = "api.groq.com"
+GROQ_TURBO_MODEL = "whisper-large-v3-turbo"
+GROQ_DEFAULT_MODEL = "whisper-large-v3"
+GROQ_MODELS = (GROQ_DEFAULT_MODEL, GROQ_TURBO_MODEL)
 CORRECTION_SECONDS = 0.35
 FILE_CONTEXT = re.compile(r"\b(?:datei\w*|ordner\w*|öffne\w*|speicher\w*|verschieb\w*|kopier\w*|explorer)\b", re.I)
 DOWNLOAD_COMPOUND = re.compile(r"\bDownloads[-– ](?!Ordner\b)([A-Za-zÄÖÜäöüß]+)\b", re.I)
@@ -63,8 +66,9 @@ class GroqUnavailable(RuntimeError):
 class GroqParts:
     """Bewahrt bestätigte Teiltranskripte für einen späteren Fortsetzungsversuch."""
 
-    def __init__(self, completed=()):
+    def __init__(self, completed=(), *, model=GROQ_DEFAULT_MODEL):
         self.completed = list(completed)
+        self.model = model
         self._index = 0
 
     def submit(self, audio, upload, notice, cancelled):
@@ -164,7 +168,7 @@ class GroqClient:
         self._lock = Lock()
         self._correction_lock = Lock()
 
-    def _request(self, endpoint, key, *, body=None, audio=None, prompt="", timeout=60):
+    def _request(self, endpoint, key, *, body=None, audio=None, prompt="", model=GROQ_DEFAULT_MODEL, timeout=60):
         start = time.monotonic()
         with self._lock:
             if start < self._blocked_until.get(endpoint, 0):
@@ -197,7 +201,7 @@ class GroqClient:
             else:
                 boundary = uuid4().hex
                 headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
-                payload = _audio_form(audio, prompt, boundary)
+                payload = _audio_form(audio, prompt, boundary, model)
             update_timeout()
             connection.request("POST", "/openai/v1" + endpoint, payload, headers)
             update_timeout()
@@ -228,8 +232,8 @@ class GroqClient:
                 else:
                     connection.close()
 
-    def transcribe(self, audio: Path, key: str, prompt: str):
-        result = self._request("/audio/transcriptions", key, audio=audio, prompt=prompt)
+    def transcribe(self, audio: Path, key: str, prompt: str, *, model=GROQ_DEFAULT_MODEL):
+        result = self._request("/audio/transcriptions", key, audio=audio, prompt=prompt, model=model)
         text = _normalize(result.get("text") or "")
         uncertain = tuple(
             _normalize(segment["text"]) for segment in result.get("segments", [])
@@ -290,9 +294,9 @@ class GroqClient:
         return text
 
 
-def _audio_form(audio, prompt, boundary):
+def _audio_form(audio, prompt, boundary, model):
     fields = {
-        "model": "whisper-large-v3-turbo", "language": "de", "temperature": "0",
+        "model": model, "language": "de", "temperature": "0",
         "response_format": "verbose_json", "prompt": prompt,
     }
     parts = [
