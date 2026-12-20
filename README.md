@@ -22,9 +22,10 @@ Eventuell muss das Sprachmodell zuerst in macOS verfügbar gemacht werden.
 Ein ZIP der gebauten App steht nach erfolgreichem GitHub-Actions-Lauf als
 Artefakt **Speech-to-Text-macOS** bereit. Der Build ist ad hoc signiert,
 aber nicht von Apple notarisiert. Die macOS-App ist eine eigenständige
-Version: Sie bietet derzeit keine systemweite Tastenkombination, kein
-automatisches Einfügen und keine Einstellungen, Verlauf oder Groq-Anbindung
-der Windows-App.
+Version: Sie übernimmt den Aufbau der Diktat-Startseite. Die Sprache wird
+unter **Einstellungen** gewählt. Verlauf und Wörterbuch sind noch nicht
+verfügbar; ihre Schaltflächen sind deaktiviert. Systemweite Tastenkombination,
+automatisches Einfügen und Groq-Anbindung fehlen ebenfalls noch.
 
 ## Start
 
