@@ -16,6 +16,7 @@ from update_runtime import parse_version, read_version
 
 REPOSITORY = "118luka/speech-to-text"
 RELEASES_URL = f"https://github.com/{REPOSITORY}/releases/latest"
+GITHUB_DEVICE_URL = "https://github.com/login/device"
 ASSET = "Speech-to-Text-macOS.zip"
 BUNDLE_ID = "com.speechtotext.desktop"
 
@@ -49,9 +50,31 @@ exit 1
 
 
 def _github_cli():
+    bundled = Path(__file__).parent / "tools" / "gh"
+    if bundled.is_file() and os.access(bundled, os.X_OK):
+        return str(bundled)
     return shutil.which("gh", path=os.pathsep.join((
         os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin",
     )))
+
+
+def github_login_command():
+    cli = _github_cli()
+    if not cli:
+        return ()
+    return (cli, "auth", "login", "--hostname", "github.com", "--web", "--skip-ssh-key", "--clipboard=false")
+
+
+def github_login_environment():
+    env = {**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1"}
+    for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_DEBUG", "GH_FORCE_TTY"):
+        env.pop(name, None)
+    return env
+
+
+def github_device_code(output):
+    match = re.search(r"one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})(?![A-Z0-9-])", output)
+    return match.group(1) if match else ""
 
 
 def _run(*command, timeout):
@@ -75,7 +98,7 @@ class MacUpdateManager:
     def check(self, interactive=False):
         cli = _github_cli()
         if not cli:
-            return self._unavailable("Für automatische Updates GitHub CLI installieren und gh auth login ausführen.")
+            return self._unavailable("Für automatische Updates bitte die App von GitHub-Downloads installieren.")
         if not self.running_version:
             return self._unavailable("Die installierte Version konnte nicht ermittelt werden.")
         try:
@@ -92,7 +115,10 @@ class MacUpdateManager:
             if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
                 raise ValueError("Release asset is missing its digest")
         except subprocess.CalledProcessError:
-            return self._unavailable("GitHub-Release nicht erreichbar. Prüfe deinen Repository-Zugriff und gh auth login.")
+            return {
+                "state": "sign_in", "message": "Melde dich bei GitHub mit einem Konto mit Projektzugriff an.",
+                "release_url": RELEASES_URL,
+            }
         except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError, AttributeError, StopIteration):
             return self._unavailable("Es konnte kein überprüfbares macOS-Update gefunden werden.")
         return {

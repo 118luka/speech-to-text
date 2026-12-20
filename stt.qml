@@ -1077,6 +1077,7 @@ ApplicationWindow {
                                 title: "App"
                                 readonly property var status: window.updateStatus || ({})
                                 readonly property bool busy: status.state === "checking" || status.state === "installing"
+                                                            || status.state === "authenticating"
                                 readonly property var installation: status.install_result || ({})
                                 property bool detailsOpen: false
                                 property bool codexPromptCopied: false
@@ -1095,7 +1096,7 @@ ApplicationWindow {
                                     width: parent.width
                                     title: "Updates"
                                     help: isMacOS
-                                          ? "Für private GitHub-Releases braucht die App eine einmalige Anmeldung über GitHub CLI."
+                                          ? "Melde dich für Updates einmal im Browser bei GitHub an. Die App prüft danach beim Start automatisch auf neue Versionen."
                                           : "Die App sucht beim Start nach Updates und weist dich auf neue Versionen hin. Über „Jetzt aktualisieren“ installiert sie das Update und startet neu."
                                 }
                                 Column {
@@ -1196,6 +1197,26 @@ ApplicationWindow {
                                 }
                                 Flow {
                                     width: parent.width; spacing: 8
+                                    MonoButton {
+                                        objectName: "updateGithubLoginButton"
+                                        visible: isMacOS && updateCard.status.state === "sign_in"
+                                        primary: true
+                                        text: "Bei GitHub anmelden"
+                                        height: 34
+                                        onClicked: backend.sign_in_for_updates()
+                                    }
+                                    MonoButton {
+                                        visible: isMacOS && !!updateCard.status.device_code
+                                        text: "Code " + (updateCard.status.device_code || "") + " kopieren und GitHub öffnen"
+                                        height: 34
+                                        onClicked: backend.open_github_login()
+                                    }
+                                    MonoButton {
+                                        visible: isMacOS && updateCard.status.state === "authenticating"
+                                        text: "Anmeldung abbrechen"
+                                        height: 34
+                                        onClicked: backend.cancel_github_login()
+                                    }
                                     MonoButton {
                                         objectName: "updateCheckButton"
                                         text: "Nach Updates suchen"

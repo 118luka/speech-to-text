@@ -16,12 +16,12 @@ bei GitHub mit einem Konto an, das Zugriff auf das Projekt hat.
   `Speech to Text.app` nach **Programme** ziehen. Bei einer bestehenden
   Installation die App zuerst beenden und dann ersetzen.
 
-Für automatische Update-Hinweise und **Jetzt aktualisieren** auf dem Mac
-einmalig [GitHub CLI](https://cli.github.com/) installieren und im Terminal
-`gh auth login --hostname github.com --web` ausführen. Danach prüft die App
-beim Start auf neue Versionen. Das Update wird nach Bestätigung heruntergeladen,
-geprüft und installiert. Über **Einstellungen → App → Updates → GitHub-Downloads**
-kannst du die App auch manuell ersetzen.
+Für automatische Update-Hinweise und **Jetzt aktualisieren** auf dem Mac unter
+**Einstellungen → App → Updates** einmal **Bei GitHub anmelden** wählen und den
+kopierten Einmalcode im Browser bestätigen. GitHub CLI ist in der App enthalten.
+Danach prüft die App beim Start auf neue Versionen. Das Update wird nach
+Bestätigung heruntergeladen, geprüft und installiert. Unter **GitHub-Downloads**
+findest du die Datei auch für die manuelle Installation.
 
 ## macOS
 

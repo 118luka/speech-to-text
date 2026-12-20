@@ -31,7 +31,7 @@ if __name__ == "__main__" and not os.environ.get("STT_UPDATE_OWNED_LAUNCH") and 
     raise SystemExit(0)
 use_update_dependencies()
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRectF, QSettings, QTimer, Qt, QUrl, QVariantAnimation, Signal, Slot
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QProcess, QProcessEnvironment, QRectF, QSettings, QTimer, Qt, QUrl, QVariantAnimation, Signal, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPen, QWindow
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtQml import QQmlApplicationEngine
@@ -41,7 +41,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget, QLabel, QP
 from dictation_cleanup import resolve_self_corrections
 from groq_dictation import GROQ_DEFAULT_MODEL, GROQ_MODELS, GROQ_TURBO_MODEL, GroqClient, GroqParts, GroqUnavailable
 from live_dictation import LiveDictation
-from macos_update import MacUpdateManager, RELEASES_URL
+from macos_update import GITHUB_DEVICE_URL, MacUpdateManager, RELEASES_URL, github_device_code, github_login_command, github_login_environment
 from macos_shortcuts import MacShortcutDispatcher, shortcut_from_event, valid_shortcuts
 from speech_detection import SAMPLE_RATE, prepare_speech, speech_detector
 from stt import APP_ID, APP_ICON, CACHE, CONFIG, FILLERS, LOCAL_MODELS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
@@ -548,6 +548,9 @@ class Backend(QObject):
         self._update_status = {"state": "checking", "message": "Update-Status wird geprüft …"}
         self._install_result = read_install_result()
         self._update_check_running = False
+        self._github_login = None
+        self._github_login_output = ""
+        self._github_login_cancelled = False
         self.updateCheckFinished.connect(self._publish_update_check, Qt.QueuedConnection)
         self.macUpdatePrepared.connect(self._finish_macos_update, Qt.QueuedConnection)
         self._window_positioned = False
@@ -813,7 +816,7 @@ class Backend(QObject):
         self.updateStatusChanged.emit()
 
     def _begin_update_check(self, interactive=False):
-        if self._update_check_running or self._update_status.get("state") == "installing":
+        if self._update_check_running or self._update_status.get("state") in {"installing", "authenticating"}:
             return
         self._update_check_running = True
         self._update_status = {
@@ -830,6 +833,80 @@ class Backend(QObject):
     @Slot()
     def open_releases(self):
         QDesktopServices.openUrl(QUrl(RELEASES_URL))
+
+    @Slot()
+    def sign_in_for_updates(self):
+        if (sys.platform != "darwin" or self._closing or self._update_check_running
+                or self._update_status.get("state") != "sign_in"):
+            return
+        command = github_login_command()
+        if not command:
+            return
+        process = QProcess(self)
+        environment = QProcessEnvironment()
+        for key, value in github_login_environment().items():
+            environment.insert(key, value)
+        process.setProcessEnvironment(environment)
+        process.setProcessChannelMode(QProcess.MergedChannels)
+        process.setStandardInputFile(QProcess.nullDevice())
+        process.readyReadStandardOutput.connect(self._read_github_login)
+        process.finished.connect(self._finish_github_login)
+        process.errorOccurred.connect(self._github_login_error)
+        self._github_login = process
+        self._github_login_output = ""
+        self._github_login_cancelled = False
+        self._update_status.update(state="authenticating", message="GitHub-Anmeldung wird vorbereitet …")
+        self.updateStatusChanged.emit()
+        process.start(command[0], list(command[1:]))
+
+    def _read_github_login(self):
+        process = self._github_login
+        if process is None:
+            return
+        output = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace")
+        if self._update_status.get("device_code") or self._github_login_cancelled:
+            return
+        self._github_login_output = (self._github_login_output + output)[-2048:]
+        code = github_device_code(self._github_login_output)
+        if code:
+            self._update_status.update(device_code=code, message="Bestätige den Einmalcode im Browser und kehre zurück.")
+            self.updateStatusChanged.emit()
+            self.open_github_login()
+
+    @Slot()
+    def open_github_login(self):
+        code = self._update_status.get("device_code")
+        if code:
+            self.app.clipboard().setText(code)
+            QDesktopServices.openUrl(QUrl(GITHUB_DEVICE_URL))
+
+    @Slot()
+    def cancel_github_login(self):
+        if self._github_login:
+            self._github_login_cancelled = True
+            self._github_login.kill()
+
+    def _github_login_error(self, error):
+        if error == QProcess.FailedToStart:
+            self._finish_github_login(1, QProcess.CrashExit)
+
+    def _finish_github_login(self, exit_code, exit_status):
+        process, self._github_login = self._github_login, None
+        if process is None:
+            return
+        process.deleteLater()
+        self._github_login_output = ""
+        self._update_status.pop("device_code", None)
+        if self._closing:
+            return
+        if exit_code == 0 and exit_status == QProcess.NormalExit and not self._github_login_cancelled:
+            self._update_status["state"] = "checking"
+            self._begin_update_check()
+            return
+        message = ("GitHub-Anmeldung abgebrochen." if self._github_login_cancelled
+                   else "GitHub-Anmeldung fehlgeschlagen. Du kannst es erneut versuchen.")
+        self._update_status.update(state="sign_in", message=message)
+        self.updateStatusChanged.emit()
 
     @Slot(result="QVariantMap")
     def update_status(self):
@@ -1860,6 +1937,7 @@ class Backend(QObject):
     @Slot()
     def quit(self):
         self._closing = True
+        self.cancel_github_login()
         if self._live_dictation:
             self._live_dictation.cancel()
         self._active = False

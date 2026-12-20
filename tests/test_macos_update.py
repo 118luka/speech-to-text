@@ -7,10 +7,19 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from macos_update import ASSET, BUNDLE_ID, MacUpdateManager
+from macos_update import ASSET, BUNDLE_ID, MacUpdateManager, github_device_code, github_login_environment
 
 
 class MacUpdateTests(TestCase):
+    def test_browser_login_uses_only_the_device_code(self):
+        self.assertEqual(github_device_code("! First copy your one-time code: H3L0-ABCD\n"), "H3L0-ABCD")
+        self.assertEqual(github_device_code("Authorization failed: H3L0-ABCD\n"), "")
+        self.assertEqual(github_device_code("one-time code: H3L0-ABCDE"), "")
+        with patch.dict("os.environ", {"GH_TOKEN": "unused", "GH_DEBUG": "api", "GH_FORCE_TTY": "1"}):
+            env = github_login_environment()
+        self.assertEqual(env["GH_PROMPT_DISABLED"], "1")
+        self.assertTrue({"GH_TOKEN", "GH_DEBUG", "GH_FORCE_TTY"}.isdisjoint(env))
+
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
