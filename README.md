@@ -16,9 +16,11 @@ open "dist/Speech to Text.app"
 ```
 
 Für lokales Whisper lädt die App beim ersten Einsatz das gewählte Modell aus
-dem Internet. macOS benötigt Mikrofonzugriff; das globale Kürzel und das
-Einfügen in andere Apps benötigen außerdem Bedienungshilfen und ggf.
-Automation für System Events. Unter **Einstellungen → Tastenkombinationen**
+dem Internet. macOS benötigt Mikrofonzugriff; globale Kürzel und automatisches
+Einfügen benötigen Zugriff auf **Bedienungshilfen**. Öffne diesen über das
+Widget oder **Einstellungen → Tastenkombinationen → Bedienungshilfen öffnen**
+und erlaube Speech to Text. Das schwebende Widget bleibt beim Wechsel in andere
+Apps sichtbar und wird während der Aufnahme rot. Unter **Einstellungen → Tastenkombinationen**
 kannst du mehrere Kürzel hinzufügen: Klicke auf **Tastenkombination
 hinzufügen** und drücke die gewünschte Kombination. Mit **Entfernen** löschst
 du sie wieder. Für globale Kürzel muss Speech to Text in den macOS-

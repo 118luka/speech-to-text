@@ -1365,9 +1365,22 @@ class DesktopApp:
             raise RuntimeError("Whisper hat keinen Text erkannt")
         DesktopApp.copy_only(text)
         if sys.platform == "darwin":
-            time.sleep(.18)
-            result = subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "v" using command down'], capture_output=True)
-            return result.returncode == 0
+            try:
+                from ApplicationServices import AXIsProcessTrusted
+                if not AXIsProcessTrusted():
+                    return False
+                import Quartz
+                time.sleep(.18)
+                for pressed in (True, False):
+                    event = Quartz.CGEventCreateKeyboardEvent(None, 9, pressed)  # macOS virtual key for V
+                    if event is None:
+                        return False
+                    Quartz.CGEventSetFlags(event, Quartz.kCGEventFlagMaskCommand)
+                    Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+                return True
+            except Exception:
+                logger.exception("Automatisches Einfügen auf macOS fehlgeschlagen; Text bleibt kopiert")
+                return False
         time.sleep(.18)
         VK_CONTROL, VK_V, KEYUP = 0x11, 0x56, 0x0002
         user32 = ctypes.windll.user32

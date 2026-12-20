@@ -818,6 +818,11 @@ ApplicationWindow {
                                     text: "Alle gespeicherten Tastenkombinationen starten oder stoppen das Diktat. Für globale Kürzel muss Speech to Text in den macOS-Bedienungshilfen erlaubt sein."
                                     color: window.muted; font.pixelSize: 11; wrapMode: Text.WordWrap
                                 }
+                                MonoButton {
+                                    width: parent.width; height: 34
+                                    text: "Bedienungshilfen öffnen"
+                                    onClicked: backend.open_accessibility_settings()
+                                }
                                 Repeater {
                                     model: window.shortcutRows
                                     delegate: RowLayout {

@@ -1,5 +1,6 @@
 """macOS behavior that should not depend on microphone permissions in tests."""
 from types import SimpleNamespace
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -7,20 +8,28 @@ from stt import DesktopApp, Recorder
 
 
 class MacOSIntegrationTests(unittest.TestCase):
-    def test_denied_automation_keeps_text_in_clipboard(self):
-        with patch('stt.sys.platform', 'darwin'), \
-             patch.object(DesktopApp, 'copy_only') as copy, \
-             patch('stt.time.sleep'), \
-             patch('stt.subprocess.run', return_value=SimpleNamespace(returncode=1)):
+    def test_denied_accessibility_keeps_text_in_clipboard(self):
+        app_services = SimpleNamespace(AXIsProcessTrusted=lambda: False)
+        with patch('stt.sys.platform', 'darwin'), patch.dict(sys.modules, {'ApplicationServices': app_services}), \
+             patch.object(DesktopApp, 'copy_only') as copy:
             self.assertFalse(DesktopApp.copy_and_paste('Hallo'))
         copy.assert_called_once_with('Hallo')
 
-    def test_successful_automation_reports_paste(self):
+    def test_successful_paste_posts_command_v(self):
+        from unittest.mock import Mock
+        events = []
+        quartz = SimpleNamespace(
+            CGEventCreateKeyboardEvent=lambda source, key, down: (key, down),
+            CGEventSetFlags=lambda event, flags: None,
+            CGEventPost=lambda tap, event: events.append(event),
+            kCGEventFlagMaskCommand=1, kCGHIDEventTap=0,
+        )
+        app_services = SimpleNamespace(AXIsProcessTrusted=lambda: True)
         with patch('stt.sys.platform', 'darwin'), \
-             patch.object(DesktopApp, 'copy_only'), \
-             patch('stt.time.sleep'), \
-             patch('stt.subprocess.run', return_value=SimpleNamespace(returncode=0)):
+             patch.dict(sys.modules, {'ApplicationServices': app_services, 'Quartz': quartz}), \
+             patch.object(DesktopApp, 'copy_only'), patch('stt.time.sleep'):
             self.assertTrue(DesktopApp.copy_and_paste('Hallo'))
+        self.assertEqual(events, [(9, True), (9, False)])
 
     def test_unsupported_16khz_format_uses_native_device_rate(self):
         import sounddevice as sd

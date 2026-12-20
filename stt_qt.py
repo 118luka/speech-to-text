@@ -150,6 +150,26 @@ class WidgetBubble(QWidget):
         painter.drawRoundedRect(box, 14, 14)
 
 
+def configure_macos_overlay(widget):
+    """Keep a Qt tool window visible when the app is inactive and on all Spaces."""
+    if sys.platform != "darwin" or QApplication.platformName() != "cocoa":
+        return
+    try:
+        import objc
+        from AppKit import (NSStatusWindowLevel, NSWindowCollectionBehaviorCanJoinAllSpaces,
+                            NSWindowCollectionBehaviorFullScreenAuxiliary, NSWindowCollectionBehaviorMoveToActiveSpace)
+        view = objc.objc_object(c_void_p=ctypes.c_void_p(int(widget.winId())))
+        window = view.window()
+        if window is not None:
+            window.setHidesOnDeactivate_(False)
+            window.setLevel_(NSStatusWindowLevel)
+            behavior = window.collectionBehavior() & ~NSWindowCollectionBehaviorMoveToActiveSpace
+            window.setCollectionBehavior_(behavior | NSWindowCollectionBehaviorCanJoinAllSpaces
+                                           | NSWindowCollectionBehaviorFullScreenAuxiliary)
+    except Exception:
+        logger.exception("Schwebendes macOS-Widget konnte nicht konfiguriert werden")
+
+
 class StatusOrb(QWidget):
     """Nicht aktivierende Werkzeugpalette, sichtbar neben anderen Fenstern."""
 
@@ -202,6 +222,9 @@ class StatusOrb(QWidget):
         self.close_notice.setAccessibleName("Meldung schließen")
         self.close_notice.setFixedSize(20, 20)
         self.close_notice.clicked.connect(self.error_popup.hide)
+        self.permission_button = QPushButton("Bedienungshilfen öffnen")
+        self.permission_button.clicked.connect(backend.open_accessibility_settings)
+        self.permission_button.hide()
         self.retry_button = QPushButton("Erneut versuchen")
         self.retry_button.clicked.connect(backend.retry_last_error)
         self.error_popup.setStyleSheet(
@@ -218,6 +241,10 @@ class StatusOrb(QWidget):
         row.addWidget(self.close_notice, alignment=Qt.AlignTop)
         self._bubble_layout.addLayout(row)
         self._bubble_layout.addWidget(self.retry_button, alignment=Qt.AlignLeft)
+        self._bubble_layout.addWidget(self.permission_button, alignment=Qt.AlignLeft)
+        self._notice_timer = QTimer(self, singleShot=True, interval=2800)
+        self._notice_timer.timeout.connect(self.error_popup.hide)
+        backend.stateChanged.connect(self._show_status)
         backend.errorOccurred.connect(self.show_error)
         backend.retryNotice.connect(self._show_retry_notice)
         backend.widgetStyleChanged.connect(self._apply_style)
@@ -231,6 +258,17 @@ class StatusOrb(QWidget):
             self._restore_position()
         self.update()
 
+    def _show_status(self, message):
+        if not self.isVisible() or sys.platform != "darwin":
+            return
+        if message.startswith("Aufnahme läuft") or message.startswith("Fertig"):
+            self._show_bubble(message)
+            self._notice_timer.start()
+
+    def show_accessibility_warning(self):
+        if self.isVisible():
+            self._show_bubble("Tastenkürzel benötigen Zugriff auf Bedienungshilfen.", permission=True)
+
     def show_error(self, message, retryable):
         if self.isVisible():
             self._show_bubble(message, retryable=retryable)
@@ -241,17 +279,20 @@ class StatusOrb(QWidget):
         elif self._bubble_is_retry:
             self.error_popup.hide()
 
-    def _show_bubble(self, message, *, retryable=False, in_progress=False):
+    def _show_bubble(self, message, *, retryable=False, in_progress=False, permission=False):
+        self._notice_timer.stop()
         self._bubble_is_retry = in_progress
         self.error_label.setText(message)
         width = self.error_label.fontMetrics().horizontalAdvance(message) + 2
         self.error_label.setFixedWidth(min(184, width))
         self.retry_button.setVisible(retryable)
+        self.permission_button.setVisible(permission)
         self.close_notice.setVisible(not in_progress)
         self._position_error_popup()
         if not self.error_popup.isVisible():
             self.error_popup.setWindowOpacity(.72)
             self.error_popup.show()
+            configure_macos_overlay(self.error_popup)
             self._bubble_slide.start()
 
     def _animate_bubble(self, value):
@@ -281,6 +322,8 @@ class StatusOrb(QWidget):
             self.showNormal()
         else:
             self.setVisible(shown)
+        if shown:
+            configure_macos_overlay(self)
         self.set_mode(self.mode)
         if shown and self.backend.retry_notice and not self.error_popup.isVisible():
             self._show_retry_notice(self.backend.retry_notice)
@@ -310,6 +353,9 @@ class StatusOrb(QWidget):
     def set_mode(self, mode: str):
         was_recording = self.mode == "recording" and self._visual_timer.isActive()
         self.mode = mode
+        self.setToolTip({"recording": "Aufnahme läuft – Shortcut erneut drücken zum Stoppen",
+                         "working": "Transkription läuft", "error": "Fehler bei der Aufnahme oder Transkription"}.get(
+                             mode, "Speech to Text · Klicken zum Öffnen · Gedrückt halten und ziehen"))
         if mode == "recording":
             self.error_popup.hide()
         if self.isVisible() and mode in {"recording", "working"}:
@@ -411,9 +457,9 @@ class StatusOrb(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        fill = "#080808" if self._pill_style else "#191919"
-        painter.setBrush(QColor("#303030" if self.underMouse() else fill))
-        painter.setPen(QPen(QColor("#858585" if self.underMouse() else "#424242"), 1))
+        fill = "#8e2028" if self.mode == "recording" else "#080808" if self._pill_style else "#191919"
+        painter.setBrush(QColor(fill if self.mode == "recording" else "#303030" if self.underMouse() else fill))
+        painter.setPen(QPen(QColor("#ff9999" if self.mode == "recording" else "#858585" if self.underMouse() else "#424242"), 2 if self.mode == "recording" else 1))
         radius = self.height() / 2 if self._pill_style else 14
         painter.drawRoundedRect(QRectF(1, 1, self.width() - 2, self.height() - 2), radius, radius)
         center_x, center_y = self.width() // 2, self.height() // 2
@@ -452,6 +498,7 @@ class Backend(QObject):
     retryStateChanged = Signal()
     updateStatusChanged = Signal()
     updateCheckFinished = Signal(dict)
+    accessibilityChanged = Signal(bool)
     shortcutsChanged = Signal()
     shortcutCaptureChanged = Signal(bool, str)
 
@@ -465,6 +512,8 @@ class Backend(QObject):
         self._shortcut_revision = 0
         self._shortcuts = valid_shortcuts(self.settings.get("macos_shortcuts"))
         self._hotkey_listener = None
+        self._accessibility_granted = None
+        self.accessibilityChanged.connect(self._on_accessibility_changed, Qt.QueuedConnection)
         if sys.platform == "darwin":
             app.installEventFilter(self)
         self.recorder = Recorder()
@@ -581,8 +630,17 @@ class Backend(QObject):
             try:
                 from pynput import keyboard
                 from ApplicationServices import AXIsProcessTrusted
-                if not AXIsProcessTrusted():
-                    self.stateChanged.emit("Globale Tastenkürzel benötigen Bedienungshilfen-Zugriff in den Systemeinstellungen.")
+                last_trusted = None
+                while self._active:
+                    trusted = bool(AXIsProcessTrusted())
+                    if trusted != last_trusted:
+                        self.accessibilityChanged.emit(trusted)
+                        last_trusted = trusted
+                    if trusted:
+                        break
+                    time.sleep(1)
+                if not self._active:
+                    return
                 revision = -1
                 dispatcher = None
 
@@ -622,6 +680,28 @@ class Backend(QObject):
             if msg.message == 0x0312:
                 self.requestToggle.emit()
         user32.UnregisterHotKey(None, 1)
+
+    @Slot(bool)
+    def _on_accessibility_changed(self, granted):
+        self._accessibility_granted = granted
+        if not granted:
+            self.stateChanged.emit("Globale Tastenkürzel benötigen Zugriff auf Bedienungshilfen.")
+            if self.orb:
+                self.orb.show_accessibility_warning()
+        elif self.orb and self.orb.permission_button.isVisible():
+            self.orb.error_popup.hide()
+            self.stateChanged.emit("Tastenkürzel sind bereit.")
+
+    @Slot()
+    def open_accessibility_settings(self):
+        if sys.platform != "darwin":
+            return
+        try:
+            from ApplicationServices import AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt
+            AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: True})
+        except Exception:
+            logger.exception("Bedienungshilfen-Hinweis konnte nicht geöffnet werden")
+        QDesktopServices.openUrl(QUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"))
 
     @Slot(result="QVariantList")
     def macos_shortcuts(self):
@@ -979,11 +1059,15 @@ class Backend(QObject):
             self.historyChanged.emit()
             self.stateChanged.emit("Fertig · Text kopiert; Zugriff zum automatischen Einfügen prüfen" if pasted is False else "Fertig · Text eingefügt")
             self.modeChanged.emit("ready")
+            if pasted is False:
+                self.errorOccurred.emit("Text kopiert. Für automatisches Einfügen Bedienungshilfen erlauben.", False)
             if pasted is not False:
                 self.start_correction_watch(output)
         except NoSpeechDetected as error:
             self.stateChanged.emit(str(error))
             self.modeChanged.emit("ready")
+            if sys.platform == "darwin":
+                self.errorOccurred.emit("Keine Sprache erkannt. Bitte Mikrofon prüfen.", False)
         except Exception as error:
             logger.exception("Transkription oder Einfügen fehlgeschlagen")
             if self._closing:
@@ -1679,13 +1763,16 @@ class Backend(QObject):
     def _sync_orb_visibility(self, *_):
         if self._closing:
             return
-        show_orb = self.window.isVisible() and (
+        show_orb = (self._active if sys.platform == "darwin" else self.window.isVisible() and (
             self.window.visibility() == QWindow.Minimized or not self.window.isActive()
-        )
-        if show_orb and self.orb is None:
+        ))
+        created = show_orb and self.orb is None
+        if created:
             self.orb = StatusOrb(self)
         if self.orb:
             self.orb.set_shown(show_orb)
+            if created and self._accessibility_granted is False:
+                self.orb.show_accessibility_warning()
 
     def _fit_window_on_screen(self, force_center=False):
         """Hält das Fenster innerhalb des nutzbaren Bereichs (inklusive Taskleiste)."""

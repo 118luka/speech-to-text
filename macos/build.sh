@@ -6,7 +6,7 @@ if [[ "$(uname -s)" != Darwin ]]; then
   exit 1
 fi
 PYTHON="${PYTHON:-python3}"
-"$PYTHON" -m PyInstaller --noconfirm --clean --windowed \
+"$PYTHON" -m PyInstaller --noconfirm --windowed \
   --name 'Speech to Text' --osx-bundle-identifier 'com.speechtotext.desktop' \
   --add-data 'stt.qml:.' --add-data 'icons:icons' --add-data 'models:models' \
   --add-data 'stt-icon.png:.' --add-data 'VERSION:.' \
