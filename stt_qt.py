@@ -688,8 +688,9 @@ class Backend(QObject):
             self.stateChanged.emit("Globale Tastenkürzel benötigen Zugriff auf Bedienungshilfen.")
             if self.orb:
                 self.orb.show_accessibility_warning()
-        elif self.orb and self.orb.permission_button.isVisible():
-            self.orb.error_popup.hide()
+        else:
+            if self.orb and self.orb.permission_button.isVisible():
+                self.orb.error_popup.hide()
             self.stateChanged.emit("Tastenkürzel sind bereit.")
 
     @Slot()
