@@ -1,0 +1,20 @@
+name: macOS build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native macOS app
+        run: bash macos/build.sh
+      - name: Package app
+        run: ditto -c -k --sequesterRsrc --keepParent 'build/Speech to Text.app' 'Speech-to-Text-macOS.zip'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Speech-to-Text-macOS
+          path: Speech-to-Text-macOS.zip
