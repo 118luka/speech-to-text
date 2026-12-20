@@ -384,7 +384,7 @@ ApplicationWindow {
         width: Math.min(380, window.width - 48)
         modal: true
         focus: true
-        closePolicy: Popup.CloseOnEscape
+        closePolicy: window.updateStatus.state === "installing" ? Popup.NoAutoClose : Popup.CloseOnEscape
         padding: 20
         background: Rectangle {
             radius: 16
@@ -405,7 +405,9 @@ ApplicationWindow {
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: "Bitte aktualisieren Sie die App. Nach dem Update startet Speech to Text neu."
+                text: window.updateStatus.state === "installing"
+                      ? window.updateStatus.message
+                      : "Bitte aktualisieren Sie die App. Nach dem Update startet Speech to Text neu."
                 color: window.foreground
             }
             Text {
@@ -420,6 +422,7 @@ ApplicationWindow {
                 spacing: 8
                 MonoButton {
                     text: "Später"
+                    enabled: window.updateStatus.state !== "installing"
                     onClicked: updatePrompt.close()
                 }
                 MonoButton {
@@ -1091,7 +1094,9 @@ ApplicationWindow {
                                 SettingLabel {
                                     width: parent.width
                                     title: "Updates"
-                                    help: "Die App sucht beim Start nach Updates und weist dich auf neue Versionen hin. Über „Jetzt aktualisieren“ installiert sie das Update und startet neu."
+                                    help: isMacOS
+                                          ? "Für private GitHub-Releases braucht die App eine einmalige Anmeldung über GitHub CLI."
+                                          : "Die App sucht beim Start nach Updates und weist dich auf neue Versionen hin. Über „Jetzt aktualisieren“ installiert sie das Update und startet neu."
                                 }
                                 Column {
                                     visible: !!updateCard.status.running_version
@@ -1208,7 +1213,14 @@ ApplicationWindow {
                                         onClicked: backend.install_update()
                                     }
                                     MonoButton {
+                                        visible: isMacOS
+                                        text: "GitHub-Downloads"
+                                        height: 34
+                                        onClicked: backend.open_releases()
+                                    }
+                                    MonoButton {
                                         objectName: "updateCodexButton"
+                                        visible: !isMacOS
                                         text: "Hilfe in Codex öffnen"
                                         height: 34
                                         enabled: updateCard.status.state !== "installing"

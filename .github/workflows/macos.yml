@@ -27,3 +27,30 @@ jobs:
         with:
           name: Speech-to-Text-macOS
           path: Speech-to-Text-macOS.zip
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: desktop-releases
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Speech-to-Text-macOS
+      - name: Publish desktop downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(cat VERSION)"
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag is already published."
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --latest --generate-notes \
+              --title "Speech to Text $version" \
+              'Speech-to-Text-macOS.zip' 'Speech-to-Text-Windows.cmd'
+          fi

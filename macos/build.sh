@@ -6,10 +6,13 @@ if [[ "$(uname -s)" != Darwin ]]; then
   exit 1
 fi
 PYTHON="${PYTHON:-python3}"
+build_metadata="$(mktemp -d)"
+trap 'rm -f "$build_metadata/BUILD_REVISION"; rmdir "$build_metadata"' EXIT
+git rev-parse HEAD > "$build_metadata/BUILD_REVISION"
 "$PYTHON" -m PyInstaller --noconfirm --windowed \
   --name 'Speech to Text' --osx-bundle-identifier 'com.speechtotext.desktop' \
   --add-data 'stt.qml:.' --add-data 'icons:icons' --add-data 'models:models' \
-  --add-data 'stt-icon.png:.' --add-data 'VERSION:.' \
+  --add-data 'stt-icon.png:.' --add-data 'VERSION:.' --add-data "$build_metadata/BUILD_REVISION:." \
   --collect-all whisper --collect-all tiktoken --collect-all sounddevice \
   --collect-all onnxruntime --hidden-import pynput.keyboard._darwin \
   stt_qt.py

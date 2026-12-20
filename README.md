@@ -1,6 +1,27 @@
 # Speech to Text (STT)
 
-Desktop-App f?r Windows und macOS für schnelle Sprache-zu-Text-Diktate.
+Schnelle Sprache-zu-Text-Diktate unter Windows und macOS.
+
+## Download
+
+Auf der [Downloadseite](https://github.com/118luka/speech-to-text/releases/latest)
+gibt es für dieselbe Version je eine Datei für Windows und macOS. Melde dich
+bei GitHub mit einem Konto an, das Zugriff auf das Projekt hat.
+
+- **Windows:** `Speech-to-Text-Windows.cmd` starten. Das Installationsskript
+  braucht Git und Python, richtet die App ein und legt einen Eintrag im
+  Startmenü an. Eine vorhandene Windows-Installation kann wie gewohnt über
+  ihre Einstellungen aktualisiert werden.
+- **macOS mit Apple Silicon:** `Speech-to-Text-macOS.zip` entpacken und
+  `Speech to Text.app` nach **Programme** ziehen. Bei einer bestehenden
+  Installation die App zuerst beenden und dann ersetzen.
+
+Für automatische Update-Hinweise und **Jetzt aktualisieren** auf dem Mac
+einmalig [GitHub CLI](https://cli.github.com/) installieren und im Terminal
+`gh auth login --hostname github.com --web` ausführen. Danach prüft die App
+beim Start auf neue Versionen. Das Update wird nach Bestätigung heruntergeladen,
+geprüft und installiert. Über **Einstellungen → App → Updates → GitHub-Downloads**
+kannst du die App auch manuell ersetzen.
 
 ## macOS
 
@@ -28,15 +49,14 @@ Bedienungshilfen erlaubt sein; manche systemweit reservierte Kombinationen
 können von macOS oder anderen Apps abgefangen werden. Die persönlichen Daten
 liegen unter `~/Library/Application Support/Speech to Text`.
 
-GitHub Actions stellt nach erfolgreichem Build ein ZIP f?r Apple Silicon als Artefakt
-bereit. Ohne Developer-ID-Signatur und Apple-Notarisierung kann macOS das
+GitHub Actions veröffentlicht nach erfolgreichem Build ein ZIP für Apple Silicon.
+Ohne Developer-ID-Signatur und Apple-Notarisierung kann macOS das
 Öffnen blockieren. Für eine regulär verteilbare Version sind ein Developer-ID-
 Zertifikat und die Notarisierung erforderlich.
 
-Windows-spezifische Funktionen sind auf macOS noch nicht verfügbar: exklusiver
-Mikrofonzugriff, Mediensteuerung und Lautstärkeabsenkung, Autostart,
-Korrekturerkennung und der Git-basierte App-Updater. Die zugehörigen Schalter
-sind deaktiviert. Verlauf, Wörterbuch und die manuelle Aufnahme sind verfügbar.
+Exklusiver Mikrofonzugriff, Mediensteuerung, Lautstärkeabsenkung, Autostart
+und Korrekturerkennung stehen unter Windows zur Verfügung. Verlauf, Wörterbuch
+und die manuelle Aufnahme sind auf beiden Systemen verfügbar.
 
 ## Start
 

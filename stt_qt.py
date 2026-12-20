@@ -41,6 +41,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget, QLabel, QP
 from dictation_cleanup import resolve_self_corrections
 from groq_dictation import GROQ_DEFAULT_MODEL, GROQ_MODELS, GROQ_TURBO_MODEL, GroqClient, GroqParts, GroqUnavailable
 from live_dictation import LiveDictation
+from macos_update import MacUpdateManager, RELEASES_URL
 from macos_shortcuts import MacShortcutDispatcher, shortcut_from_event, valid_shortcuts
 from speech_detection import SAMPLE_RATE, prepare_speech, speech_detector
 from stt import APP_ID, APP_ICON, CACHE, CONFIG, FILLERS, LOCAL_MODELS, RECORDINGS, AudioDucker, DesktopApp, Recorder, SINGLE_INSTANCE_PORT, load_whisper_model, logger, read_config
@@ -498,6 +499,7 @@ class Backend(QObject):
     retryStateChanged = Signal()
     updateStatusChanged = Signal()
     updateCheckFinished = Signal(dict)
+    macUpdatePrepared = Signal(object, str)
     accessibilityChanged = Signal(bool)
     shortcutsChanged = Signal()
     shortcutCaptureChanged = Signal(bool, str)
@@ -542,11 +544,12 @@ class Backend(QObject):
         self._retrying_history_index = -1
         self._microphone_test_active = False
         self._microphone_watch_token = 0
-        self.updater = UpdateManager(ROOT)
+        self.updater = MacUpdateManager(ROOT) if sys.platform == "darwin" else UpdateManager(ROOT)
         self._update_status = {"state": "checking", "message": "Update-Status wird geprüft …"}
         self._install_result = read_install_result()
         self._update_check_running = False
         self.updateCheckFinished.connect(self._publish_update_check, Qt.QueuedConnection)
+        self.macUpdatePrepared.connect(self._finish_macos_update, Qt.QueuedConnection)
         self._window_positioned = False
         self.window = None
         self.orb = None
@@ -575,9 +578,7 @@ class Backend(QObject):
             threading.Thread(target=self._hotkey_loop, daemon=True).start()
             if sys.platform == "win32":
                 threading.Thread(target=self._escape_watch_loop, daemon=True).start()
-                self._begin_update_check()
-            else:
-                self._update_status = {"state": "unavailable", "message": "Updates für macOS über GitHub laden."}
+            self._begin_update_check()
 
     def _prepare_microphone(self):
         try:
@@ -812,10 +813,6 @@ class Backend(QObject):
         self.updateStatusChanged.emit()
 
     def _begin_update_check(self, interactive=False):
-        if sys.platform == "darwin":
-            self._update_status = {"state": "unavailable", "message": "Updates für macOS über GitHub laden."}
-            self.updateStatusChanged.emit()
-            return
         if self._update_check_running or self._update_status.get("state") == "installing":
             return
         self._update_check_running = True
@@ -829,6 +826,10 @@ class Backend(QObject):
     @Slot()
     def check_for_updates(self):
         self._begin_update_check(interactive=True)
+
+    @Slot()
+    def open_releases(self):
+        QDesktopServices.openUrl(QUrl(RELEASES_URL))
 
     @Slot(result="QVariantMap")
     def update_status(self):
@@ -868,6 +869,12 @@ class Backend(QObject):
             self._update_status["install_notice"] = "Warte, bis die Aufnahme, Transkription oder der Mikrofontest beendet ist."
             self.updateStatusChanged.emit()
             return
+        if sys.platform == "darwin":
+            result = dict(self._update_status)
+            self._update_status.update(state="installing", message="Update wird heruntergeladen …", install_notice="")
+            self.updateStatusChanged.emit()
+            threading.Thread(target=self._prepare_macos_update, args=(result,), daemon=True).start()
+            return
         if self.updater.start_update(os.getpid(), self._update_status):
             self._update_status.update(state="installing", message="Update wird installiert …", install_notice="")
             self.updateStatusChanged.emit()
@@ -875,6 +882,31 @@ class Backend(QObject):
         else:
             self._update_status["install_notice"] = "Das Update konnte nicht gestartet werden. Bitte versuche es erneut."
             self.updateStatusChanged.emit()
+
+    def _prepare_macos_update(self, result):
+        try:
+            prepared = self.updater.prepare_update(result)
+        except RuntimeError as error:
+            self.macUpdatePrepared.emit(None, str(error))
+        except Exception:
+            logger.exception("macOS-Update konnte nicht vorbereitet werden")
+            self.macUpdatePrepared.emit(None, "Update konnte nicht geladen oder geprüft werden. Downloads: GitHub.")
+        else:
+            self.macUpdatePrepared.emit(prepared, "")
+
+    @Slot(object, str)
+    def _finish_macos_update(self, prepared, error):
+        if prepared:
+            try:
+                self.updater.start_update(os.getpid(), prepared)
+            except OSError:
+                logger.exception("macOS-Update konnte nicht gestartet werden")
+                error = "Update konnte nicht gestartet werden. Downloads: GitHub."
+            else:
+                self.quit()
+                return
+        self._update_status.update(state="available", message="Neue Version verfügbar.", install_notice=error)
+        self.updateStatusChanged.emit()
 
     def acknowledge_update(self, ready_file):
         try:
@@ -900,6 +932,8 @@ class Backend(QObject):
 
     @Slot()
     def toggle(self):
+        if self._update_status.get("state") == "installing":
+            return
         if self.recording:
             self._paste_target = self._paste_target or foreground_paste_target()
             self._processing = True
@@ -1156,6 +1190,8 @@ class Backend(QObject):
 
     @Slot(int, str)
     def retry(self, history_index, source):
+        if self._update_status.get("state") == "installing":
+            return
         if self._retrying_history_index >= 0 or self._processing or self.recording or self._microphone_test_active:
             self.stateChanged.emit("Eine Aufnahme oder Transkription läuft bereits")
             return
@@ -1727,6 +1763,8 @@ class Backend(QObject):
 
     @Slot()
     def test_microphone(self):
+        if self._update_status.get("state") == "installing":
+            return
         if self.recording or self._processing or self._retrying_history_index >= 0 or self._microphone_test_active:
             return
         try:
