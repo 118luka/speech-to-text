@@ -22,6 +22,10 @@ curl --silent --show-error --fail --location --retry 3 \
 echo "$gh_sha  $gh_archive" | shasum -a 256 -c -
 unzip -q "$gh_archive" -d "$build_metadata"
 test -x "$build_metadata/$gh_package/bin/gh"
+signing_options=()
+if [[ -n "${MACOS_CODESIGN_IDENTITY:-}" ]]; then
+  signing_options=(--codesign-identity "$MACOS_CODESIGN_IDENTITY")
+fi
 "$PYTHON" -m PyInstaller --noconfirm --windowed \
   --name 'Speech to Text' --osx-bundle-identifier 'com.speechtotext.desktop' \
   --add-data 'stt.qml:.' --add-data 'icons:icons' --add-data 'models:models' \
@@ -30,13 +34,16 @@ test -x "$build_metadata/$gh_package/bin/gh"
   --add-data "$build_metadata/$gh_package/LICENSE:tools" \
   --collect-all whisper --collect-all tiktoken --collect-all sounddevice \
   --collect-all onnxruntime --hidden-import pynput.keyboard._darwin \
-  stt_qt.py
+  ${signing_options[@]+"${signing_options[@]}"} stt_qt.py
 APP='dist/Speech to Text.app'
 /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string Speech to Text needs microphone access for dictation.' "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Add :NSAppleEventsUsageDescription string Speech to Text uses System Events to paste your dictation.' "$APP/Contents/Info.plist"
-# Set a Developer ID Application identity to produce a distributable signature.
-# Notarization still requires an Apple Developer account and a separate submission.
-codesign --force --deep --sign "${MACOS_CODESIGN_IDENTITY:--}" "$APP"
+# PyInstaller signs the nested code. Re-sign the outer bundle after editing its plist.
+if [[ -n "${MACOS_CODESIGN_IDENTITY:-}" ]]; then
+  codesign --force --options runtime --timestamp --sign "$MACOS_CODESIGN_IDENTITY" "$APP"
+else
+  codesign --force --sign - "$APP"
+fi
 codesign --verify --deep --strict "$APP"
 "$APP/Contents/Frameworks/tools/gh" --version
 echo "Built: $APP"

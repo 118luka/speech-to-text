@@ -20,7 +20,17 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest discover -s tests -p 'test_macos_*.py'
       - name: Build macOS app
+        if: github.ref != 'refs/heads/main' || vars.MACOS_NOTARIZE != 'true'
         run: bash macos/build.sh
+      - name: Sign and notarize macOS app
+        if: github.ref == 'refs/heads/main' && vars.MACOS_NOTARIZE == 'true'
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: bash macos/notarize.sh
       - name: Package app
         run: ditto -c -k --sequesterRsrc --keepParent 'dist/Speech to Text.app' 'Speech-to-Text-macOS.zip'
       - uses: actions/upload-artifact@v4

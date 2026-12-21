@@ -39,6 +39,31 @@ Für normale Updates geht es von `1.1` auf `1.2`, `1.3` und so weiter. Bei
 einer größeren Veröffentlichung beginnt die nächste Hauptversion bei `2.0`.
 Die technischen Details zeigen weiterhin den genauen Git-Commit.
 
+## macOS-Notarisierung
+
+Für Releases außerhalb des Mac App Store braucht der Projekteigentümer eine
+Apple-Developer-Mitgliedschaft und ein Zertifikat **Developer ID Application**.
+Exportiere das Zertifikat zusammen mit seinem privaten Schlüssel als
+passwortgeschützte `.p12`-Datei. Erstelle für die Einreichung ein
+[anwendungsspezifisches Apple-Passwort](https://support.apple.com/de-de/102654).
+
+Hinterlege im Repository unter **Settings → Secrets and variables → Actions**
+diese Repository-Secrets.
+
+| Secret | Wert |
+|---|---|
+| `MACOS_CERTIFICATE_BASE64` | Passwortgeschütztes `.p12` als Base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | Exportpasswort der `.p12` |
+| `APPLE_ID` | Apple-Account des berechtigten Teammitglieds |
+| `APPLE_TEAM_ID` | Apple Developer Team ID |
+| `APPLE_APP_PASSWORD` | Anwendungsspezifisches Passwort für die Notarisierung |
+
+Setze danach unter **Variables** die Repository-Variable
+`MACOS_NOTARIZE` auf `true`. Builds auf `main` signieren dann mit Developer ID,
+reichen die App bei Apple ein und hängen das genehmigte Notarisierungsticket an.
+Ein Fehler stoppt den Release. Der nächste Release braucht eine neue Nummer in
+`VERSION`, damit der bereits veröffentlichte Download erhalten bleibt.
+
 ## Sicherheit
 
 `.gitignore` schliesst API-Schlüssel, Aufnahmen, Verlauf und Logdateien aus.

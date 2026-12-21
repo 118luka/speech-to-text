@@ -51,8 +51,8 @@ liegen unter `~/Library/Application Support/Speech to Text`.
 
 GitHub Actions veröffentlicht nach erfolgreichem Build ein ZIP für Apple Silicon.
 Ohne Developer-ID-Signatur und Apple-Notarisierung kann macOS das
-Öffnen blockieren. Für eine regulär verteilbare Version sind ein Developer-ID-
-Zertifikat und die Notarisierung erforderlich.
+Öffnen blockieren. Die [Release-Einrichtung](GITHUB_SETUP.md#macos-notarisierung)
+beschreibt, wie der Workflow die App signiert und bei Apple einreicht.
 
 Exklusiver Mikrofonzugriff, Mediensteuerung, Lautstärkeabsenkung, Autostart
 und Korrekturerkennung stehen unter Windows zur Verfügung. Verlauf, Wörterbuch
