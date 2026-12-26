@@ -1,9 +1,34 @@
 import ctypes
 import sys
+from types import SimpleNamespace
 from unittest import TestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from stt import DesktopApp, WindowsInput, send_paste_shortcut
+from stt_qt import Backend
+
+
+class PasteTargetTests(TestCase):
+    def test_stopping_uses_the_current_external_field_or_keeps_the_start_target(self):
+        start_target = (123, 456)
+        stop_target = (123, 789)
+        for focused, expected in ((stop_target, stop_target), (None, start_target)):
+            with self.subTest(focused=focused):
+                backend = SimpleNamespace(
+                    recording=True,
+                    _update_status={},
+                    _paste_target=start_target,
+                    _recording_event=Mock(),
+                    _microphone_watch_token=0,
+                    _restore_recording_controls=Mock(),
+                    recordingChanged=Mock(),
+                    modeChanged=Mock(),
+                    stateChanged=Mock(),
+                    _transcribe=Mock(),
+                )
+                with patch("stt_qt.foreground_paste_target", return_value=focused), patch("stt_qt.threading.Thread"):
+                    Backend.toggle(backend)
+                self.assertEqual(backend._paste_target, expected)
 
 
 @skipUnless(sys.platform == "win32", "Windows keyboard input")

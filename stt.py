@@ -1246,7 +1246,7 @@ class DesktopApp:
     def toggle(self):
         if self.recording:
             self.recording = False
-            paste_target = self.paste_target or foreground_paste_target()
+            paste_target = foreground_paste_target() or self.paste_target
             try:
                 self.audio_ducker.restore()
             except Exception:

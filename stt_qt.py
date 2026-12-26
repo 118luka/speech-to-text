@@ -1012,7 +1012,8 @@ class Backend(QObject):
         if self._update_status.get("state") == "installing":
             return
         if self.recording:
-            self._paste_target = self._paste_target or foreground_paste_target()
+            # Beim Stoppen kann der Nutzer bereits im gewünschten Eingabefeld sein.
+            self._paste_target = foreground_paste_target() or self._paste_target
             self._processing = True
             self.recording = False
             self._recording_event.clear()
