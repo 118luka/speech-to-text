@@ -1262,7 +1262,7 @@ class Backend(QObject):
             # Kurze Diktate passen in ein einziges Whisper-Fenster.
             # Längere Aufnahmen brauchen die Zeitmarken für saubere Übergänge.
             return self.model.transcribe(
-                audio, language="de", fp16=False, temperature=0, verbose=None,
+                audio, fp16=False, temperature=0, verbose=None,
                 condition_on_previous_text=False, without_timestamps=len(audio) <= 28 * SAMPLE_RATE,
             )["text"]
 
@@ -1328,7 +1328,7 @@ class Backend(QObject):
 
     def _groq_prompt(self):
         terms = list(self.settings.get("replacements", {}).values())
-        return "Deutsch. Wichtige Schreibweisen: " + ", ".join(terms[:40]) if terms else "Deutsch."
+        return ", ".join(terms[:40])
 
     def _groq(self, audio_file: Path, *, key=None, prompt=None, previous="", cancelled=None, parts=None):
         key = self.current_api_key().strip() if key is None else key

@@ -1294,7 +1294,7 @@ class DesktopApp:
                 # `verbose=False` würde einen tqdm-Fortschrittsbalken aktivieren.
                 # Bei pythonw existiert kein Terminal und tqdm bricht dann mit
                 # "NoneType ... write" ab. `None` deaktiviert die Ausgabe sauber.
-                result = self.model.transcribe(str(audio_file), language="de", fp16=False, temperature=0, verbose=None)
+                result = self.model.transcribe(str(audio_file), fp16=False, temperature=0, verbose=None)
                 raw_text = result["text"]
             output = self.clean(raw_text)
             if getattr(self, "voice_commands_active", True):
@@ -1328,14 +1328,14 @@ class DesktopApp:
         if not curl:
             raise RuntimeError("Windows curl wurde nicht gefunden. Wähle vorübergehend Lokal (Whisper).")
         terms = [written for _spoken, written in self.settings.get("replacements", {}).items()]
-        prompt = "Deutsch. Wichtige Schreibweisen: " + ", ".join(terms[:40]) if terms else "Deutsch."
+        prompt = ", ".join(terms[:40])
         model = self.settings.get("groq_model")
         if model not in GROQ_MODELS:
             model = GROQ_DEFAULT_MODEL
         curl_config = f'header = "Authorization: Bearer {api_key}"\nheader = "Accept: application/json"\n'
         command = [
             curl, "--config", "-", "--silent", "--show-error", "--fail-with-body", "--max-time", "60",
-            "--form", f"model={model}", "--form", "language=de",
+            "--form", f"model={model}",
             "--form", "temperature=0", "--form", f"prompt={prompt}",
             "--form", f"file=@{audio_file};type=audio/wav",
             "https://api.groq.com/openai/v1/audio/transcriptions",

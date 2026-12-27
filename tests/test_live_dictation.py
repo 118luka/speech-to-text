@@ -117,16 +117,16 @@ class ContextCorrectionTests(TestCase):
         connection = MagicMock()
         response = connection.getresponse.return_value.__enter__.return_value
         response.status = 200
-        response.read.return_value = b'{"text": "Deutsch."}'
+        response.read.return_value = b'{"text": "Hello, world!"}'
         with patch("groq_dictation.http.client.HTTPSConnection", return_value=connection):
             with patch("groq_dictation._audio_payload", return_value=(b"audio", "wav")):
                 client = GroqClient()
                 for options, model in (({}, "whisper-large-v3"), ({"model": GROQ_TURBO_MODEL}, GROQ_TURBO_MODEL)):
                     with self.subTest(model=model):
-                        self.assertEqual(client.transcribe(Path("test.wav"), "test", "", **options).text, "Deutsch.")
+                        self.assertEqual(client.transcribe(Path("test.wav"), "test", "", **options).text, "Hello, world!")
                         body = connection.request.call_args.args[2]
                         self.assertIn(b'name="model"\r\n\r\n' + model.encode() + b"\r\n", body)
-                        self.assertIn(b'name="language"\r\n\r\nde\r\n', body)
+                        self.assertNotIn(b'name="language"', body)
 
     def test_rate_limit_cooldown_does_not_consume_audio_requests(self):
         client = GroqClient()
